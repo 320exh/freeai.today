@@ -9,7 +9,7 @@ let middlewareFn: MiddlewareFn;
 async function callMiddleware(pathname: string, opts: {
   ip?: string | null;
   extraHeaders?: Record<string, string>;
-  authHeader?: string;
+  authHeader?: string | null;
 } = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   if (opts.ip !== undefined && opts.ip !== null) headers["cf-connecting-ip"] = opts.ip;
@@ -20,8 +20,11 @@ async function callMiddleware(pathname: string, opts: {
     pathname === "/api/admin" ||
     pathname.startsWith("/api/admin/");
   if (!isAdminProtectedPath) {
-    headers["authorization"] =
-      opts.authHeader ?? `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`;
+    if (opts.authHeader === undefined) {
+      headers["authorization"] = `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`;
+    } else if (opts.authHeader) {
+      headers["authorization"] = opts.authHeader;
+    }
   } else if (opts.authHeader) {
     headers["authorization"] = opts.authHeader;
   }
@@ -72,15 +75,47 @@ describe("middleware", () => {
     }
   });
 
-  it("requires the preview passcode on the root, app pages, APIs, and static assets", async () => {
-    const paths = ["/", "/dashboard", "/models", "/api/models/free", "/_next/static/chunks/app.js"];
-    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
+  it("shows the construction page with an unlock button on every public page path", async () => {
+    const paths = ["/", "/dashboard", "/models", "/models/example", "/_next/static/chunks/app.js"];
 
     for (const path of paths) {
-      const res = await callMiddleware(path, { authHeader: invalidAuth });
-      expect(res.status).toBe(401);
-      expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview"');
+      const res = await callMiddleware(path, { authHeader: null });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Type")).toContain("text/html");
+      const html = await res.text();
+      expect(html).toContain("This site is under construction.");
+      expect(html).toContain("<button type=\"submit\">Preview the site</button>");
+      expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
     }
+  });
+
+  it("uses a root Basic Auth challenge from the construction-page button and returns to the requested path", async () => {
+    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
+    const rejected = await callMiddleware("/?preview=unlock&returnTo=%2Fmodels%3Fq%3Dfree", {
+      authHeader: invalidAuth,
+    });
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
+
+    const accepted = await callMiddleware("/?preview=unlock&returnTo=%2Fmodels%3Fq%3Dfree");
+    expect(accepted.status).toBe(307);
+    expect(accepted.headers.get("Location")).toBe("https://freeai.today/models?q=free");
+  });
+
+  it("sends authenticated visits to the old homepage to the restored dashboard route", async () => {
+    const res = await callMiddleware("/");
+    expect(res.status).toBe(307);
+    expect(res.headers.get("Location")).toBe("https://freeai.today/dashboard");
+  });
+
+  it("protects public APIs while returning the construction page for public pages", async () => {
+    const page = await callMiddleware("/dashboard", { authHeader: null });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("under construction");
+
+    const api = await callMiddleware("/api/models/free", { authHeader: null });
+    expect(api.status).toBe(401);
+    expect(api.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
   });
 
   it("allows valid preview credentials on app pages without applying API rate limits", async () => {
@@ -90,9 +125,9 @@ describe("middleware", () => {
     }
   });
 
-  it("suppresses the preview challenge for fetch-style requests", async () => {
+  it("suppresses the unlock challenge for fetch-style requests", async () => {
     const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
-    const res = await callMiddleware("/", {
+    const res = await callMiddleware("/?preview=unlock&returnTo=%2Fdashboard", {
       authHeader: invalidAuth,
       extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
     });
@@ -174,31 +209,32 @@ describe("middleware", () => {
     }
   });
 
-  it("preserves /admin/* authentication (rejects without credentials)", async () => {
+  it("shows the construction page at /admin until the existing admin login is used", async () => {
     const res = await callMiddleware("/admin/secret", { ip: "203.0.113.7" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("WWW-Authenticate")).toBeNull();
+    expect(await res.text()).toContain("under construction");
+  });
+
+  it("asks for admin credentials after a successful preview unlock", async () => {
+    const res = await callMiddleware("/admin", {
+      ip: "203.0.113.7",
+      authHeader: `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`,
+      extraHeaders: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+    });
     expect(res.status).toBe(401);
-    const body = await res.json();
-    expect(body).toEqual({ error: "Unauthorized" });
     expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("suppresses WWW-Authenticate for fetch-style requests (router prefetches) so public pages never trigger the native sign-in dialog", async () => {
+  it("suppresses admin challenge for fetch-style requests after preview unlock", async () => {
     const res = await callMiddleware("/admin", {
       ip: "203.0.113.7",
+      authHeader: `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`,
       extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "rsc": "1" },
     });
     expect(res.status).toBe(401);
     expect(res.headers.get("WWW-Authenticate")).toBeNull();
     expect(await res.json()).toEqual({ error: "Unauthorized" });
-  });
-
-  it("still challenges real document navigations (sec-fetch-mode navigate)", async () => {
-    const res = await callMiddleware("/admin", {
-      ip: "203.0.113.7",
-      extraHeaders: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
-    });
-    expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
   it("still authenticates fetch-style requests when valid credentials are present", async () => {

@@ -342,32 +342,36 @@ describe("Middleware Security Boundaries", () => {
     return new NextRequest(url, { method: "GET", headers });
   }
 
-  it("/admin without credentials returns 401", async () => {
+  it("/admin without credentials shows the public construction screen", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin");
     const res = await middleware(req);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("under construction");
   });
 
-  it("/admin/ without credentials returns 401", async () => {
+  it("/admin/ without credentials shows the public construction screen", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/");
     const res = await middleware(req);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("under construction");
   });
 
-  it("/admin/verify without credentials returns 401", async () => {
+  it("/admin/verify without credentials shows the public construction screen", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/verify");
     const res = await middleware(req);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("under construction");
   });
 
-  it("/admin/nested/path without credentials returns 401", async () => {
+  it("/admin/nested/path without credentials shows the public construction screen", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/some/nested/path");
     const res = await middleware(req);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("under construction");
   });
 
   it("/admin with valid credentials allows request", async () => {
@@ -385,11 +389,12 @@ describe("Middleware Security Boundaries", () => {
     expect(res.status).toBe(200);
   });
 
-  it("/admin with invalid credentials returns 401", async () => {
+  it("/admin with invalid credentials shows the public construction screen", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin", "Basic d3Jvbmc6d3Jvbmc=");
     const res = await middleware(req);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("under construction");
   });
 
   it("middleware matcher covers the whole site for the temporary private preview gate", async () => {

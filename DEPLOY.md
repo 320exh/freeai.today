@@ -44,9 +44,11 @@ Create `.env.local` in the project root (it is gitignored).
 
 **OPTIONAL**
 - `ADMIN_USERNAME` — default `admin`.
-- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, the whole site and
-  public API require HTTP Basic Auth (`preview` / this passcode); admin routes keep their existing
-  separate authentication. Set it in production `.env.local`. Remove the temporary gate from
+- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, every public page path
+  shows the same construction page with a preview button. The button opens HTTP Basic Auth
+  (`preview` / this passcode), then returns to the requested page; the root returns to `/dashboard`.
+  Public API endpoints also require this passcode. Admin routes retain their existing separate
+  authentication. Set it in production `.env.local`. Remove the temporary gate from
   `src/middleware.ts` and this variable when the site is ready to be public again. In production,
   a missing passcode fails closed rather than exposing the preview.
 - `SITE_URL` — public base URL for `sitemap.xml` / `robots.txt` (default
