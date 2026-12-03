@@ -66,18 +66,7 @@ count + alert.
 
 ## Security model
 
-Authentication is implemented via **HTTP Basic Auth** (see `src/lib/auth.ts`, `src/middleware.ts`).
-Required environment variables: `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` (scrypt hash).
-
-Protected surfaces:
-- `/admin` and `/admin/*` — middleware enforces Basic Auth (401 + WWW-Authenticate)
-- All mutating server actions in `actions.ts` — each calls `requireAdmin()` at entry
-- `POST /api/admin/collect/openrouter` and `POST /api/admin/collect/gemini` — explicit auth check
-- `GET /api/admin/collect/*` — read-only status, no auth required
-
-The authenticated username is written to `verified_by` on all mutations.
-Collector identities (`collector:openrouter`, `collector:gemini`) are preserved for automated CLI runs.
-
-CLI collector execution (`npm run collect:openrouter`, `npm run collect:gemini`) bypasses HTTP auth.
-
-**Never deploy without HTTPS** — Basic Auth sends credentials on every request.
+The canonical description of the preview gate, admin-protected surfaces, and credential
+handling is in [SECURITY.md](SECURITY.md). Successful manual verification and data-change
+actions record the authenticated username in `verified_by`; collector runs retain their
+collector provenance.

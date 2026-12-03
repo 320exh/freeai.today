@@ -1,16 +1,18 @@
 import Link from "next/link";
 import { FilterBar } from "@/components/FilterBar";
-import { AccessBadge, FreshnessBadge, ConfidenceBadge, StatusIcon } from "@/components/ui";
+import { AccessBadge, ConfidenceBadge, EmptyState, PageHeader, Signal, StatusIcon, FRESHNESS_TONE } from "@/components/ui";
 import { getAllProviders, getAllHarnesses } from "@/lib/queries";
 import { buildFreeAccessRoutes, filterFreeAccessRoutes, type RouteFilters } from "@/lib/intelligence";
-import { ACCESS_SHORT, FRESHNESS_EMOJI_LABEL, PAYMENT_LABELS, daysAgo } from "@/lib/format";
+import { FRESHNESS_EMOJI_LABEL, FRESHNESS_LABELS, PAYMENT_LABELS, daysAgo } from "@/lib/format";
 import type { AccessType, VerificationConfidence, FreshnessTier } from "@/lib/types";
+import { compareExpirationDates, parseExpiringDays } from "@/lib/expiring";
 
 export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Free Right Now — All Free AI Access Routes",
   description: "Every currently-free way to use AI models: direct APIs, aggregators, harnesses, and local runtimes. Filter by access type, capability, no-card requirement, and freshness.",
+  alternates: { canonical: "/free" },
 };
 
 const KNOWN_ACCESS: AccessType[] = [
@@ -62,11 +64,15 @@ export default async function FreePage({
     noSignup: booly(get("nosignup")) ?? false,
     apiKeyRequired: get("apikey") ? (booly(get("apikey")) ?? null) : null,
     minContext: num(get("minctx")),
+    expiring: parseExpiringDays(get("expiring")),
   };
 
+  const expiringDays = filters.expiring;
   const allRoutes = buildFreeAccessRoutes();
   let routes = filterFreeAccessRoutes(allRoutes, filters);
-  routes = routes.sort((a, b) => b.qualityScore.total - a.qualityScore.total);
+  routes = routes.sort(expiringDays === undefined
+    ? (a, b) => b.qualityScore.total - a.qualityScore.total
+    : (a, b) => compareExpirationDates(a.expiresAt, b.expiresAt) || a.routeId.localeCompare(b.routeId));
 
   const providers = getAllProviders();
   const harnesses = getAllHarnesses();
@@ -74,42 +80,79 @@ export default async function FreePage({
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Free Right Now</h1>
-        <p className="text-[var(--fg-dim)] text-[13.5px] max-w-3xl">
-          Every currently-free route to use an AI model — across direct APIs, aggregators, coding harnesses, and local runtimes.
-          <span className="text-[var(--fg)]"> {routes.length}</span> of {totalFree} free routes match your filters.
-          Each route shows how it is free, its limits, freshness, and the evidence behind it.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Every free route"
+        title="Free Right Now"
+        lede={
+          <>
+            Every currently-free route to use an AI model — across direct APIs, aggregators, coding harnesses, and local
+            runtimes. <span className="num text-[var(--fg)]">{routes.length}</span> of{" "}
+            <span className="num text-[var(--fg)]">{totalFree}</span> free routes match your filters. Each route shows how it
+            is free, its limits, freshness, and the evidence behind it.
+            {expiringDays !== undefined && (
+              <span className="block mt-1">
+                Showing offers expiring within the next {expiringDays} days, ordered by expiry date.
+              </span>
+            )}
+          </>
+        }
+      />
 
-      <div className="grid lg:grid-cols-[300px_1fr] gap-6 items-start">
-        <FilterBar providers={providers} harnesses={harnesses} />
+      <div className="grid lg:grid-cols-[290px_minmax(0,1fr)] gap-6 items-start">
+        <FilterBar
+          providers={providers}
+          harnesses={harnesses}
+          resultCount={routes.length}
+          resultNoun={{ singular: "free route", plural: "free routes" }}
+          showExpiring
+        />
 
-        <div className="flex flex-col gap-3">
+        <div className="min-w-0">
           {routes.length === 0 ? (
-            <div className="card p-10 text-center text-[var(--fg-dim)]">No free routes match these filters.</div>
+            <EmptyState
+              action={
+                <Link href="/free" className="btn btn-sm">
+                  Reset filters
+                </Link>
+              }
+            >
+              No free routes match these filters.
+            </EmptyState>
           ) : (
-            <div className="flex flex-col gap-3">
+            <ol className="sheet ruled overflow-hidden">
               {routes.map((r) => (
-                <div key={r.routeId} className="card p-4 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <StatusIcon status={r.status} />
-                      <Link href={`/models/${r.modelId}`} className="font-semibold hover:text-[var(--accent)]">{r.modelName}</Link>
-                      <span className="text-[12px] text-[var(--fg-mute)]">via</span>
-                      <Link href={`/providers/${r.providerId}`} className="text-[13px] hover:text-[var(--accent)]">{r.providerName}</Link>
-                      <AccessBadge type={r.accessType} short />
-                      <FreshnessBadge tier={r.freshness} />
-                      <ConfidenceBadge conf={r.verificationConfidence} />
-                      <span className="chip" style={{ color: "#9aa1b0", borderColor: "#2f3340", background: "#111319" }} title="Access Quality Score">
-                        Q {r.qualityScore.total}
+                <li key={r.routeId} className="px-4 py-4 flex flex-col gap-3">
+                  <div className="flex items-start justify-between gap-x-4 gap-y-2 flex-wrap">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="mt-[6px]">
+                        <StatusIcon status={r.status} />
                       </span>
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-x-2 flex-wrap">
+                          <Link href={`/models/${r.modelId}`} className="font-semibold text-[15px] link-quiet">
+                            {r.modelName}
+                          </Link>
+                          <span className="text-[12px] text-[var(--fg-mute)]">via</span>
+                          <Link href={`/providers/${r.providerId}`} className="text-[13.5px] text-[var(--fg-dim)] hover:text-[var(--fg)] link-quiet">
+                            {r.providerName}
+                          </Link>
+                        </div>
+                        <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1.5">
+                          <AccessBadge type={r.accessType} />
+                          <Signal tone={FRESHNESS_TONE[r.freshness]} title={`Data freshness: ${FRESHNESS_LABELS[r.freshness]}`}>
+                            {stripEmoji(FRESHNESS_EMOJI_LABEL[r.freshness])}
+                          </Signal>
+                          <ConfidenceBadge conf={r.verificationConfidence} />
+                        </div>
+                      </div>
                     </div>
-                    <span className="text-[12px] text-[var(--fg-mute)]">{FRESHNESS_EMOJI_LABEL[r.freshness]}</span>
+                    <div className="shrink-0 pl-[19px] sm:pl-0 flex items-baseline gap-2 sm:block sm:text-right" title="Access Quality Score">
+                      <div className="num text-[22px] leading-none font-medium">{r.qualityScore.total}</div>
+                      <div className="eyebrow !text-[10px] sm:mt-1">Quality</div>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[12.5px]">
+                  <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 pl-[19px] pt-3 border-t border-dashed border-[var(--border)]">
                     <Field label="Free allowance" value={r.freeQuotaText} />
                     <Field label="Payment" value={PAYMENT_LABELS[r.paymentRequirement]} warn={r.paymentRequirement === "unknown"} />
                     <Field label="Access" value={[r.requiresApiKey ? "API key" : "No key", r.requiresSignup ? "Signup" : "No signup"].join(" · ")} />
@@ -118,31 +161,38 @@ export default async function FreePage({
                     <Field label="Harnesses" value={r.harnessCompatible.length ? r.harnessCompatible.join(", ") : "Unknown"} />
                     <Field label="API format" value={apiFormatLabel(r.accessType)} />
                     <Field label="Last checked" value={daysAgo(r.lastVerifiedAt)} />
-                  </div>
+                  </dl>
 
-                  <details className="text-[12px]">
-                    <summary className="cursor-pointer text-[var(--fg-dim)] select-none">Why is this free? & evidence</summary>
-                    <div className="mt-2 text-[var(--fg-dim)] leading-relaxed">{r.explanation}</div>
-                    <div className="mt-1 text-[11px] text-[var(--fg-mute)]">
-                      Provenance: {r.provenance.collectorId ? `live collector (${r.provenance.collectorId})` : r.provenance.sourceUrl ? "linked source" : "no linked source"} · verified by {r.provenance.verifiedBy ?? "—"} · {r.sourceCount} source(s)
+                  <details className="disclosure text-[12.5px] pl-[19px]">
+                    <summary className="cursor-pointer text-[var(--fg-dim)] hover:text-[var(--fg)] select-none w-fit">Why is this free? &amp; evidence</summary>
+                    <div className="mt-2 flex flex-col gap-1.5 border-l-2 border-[var(--border-strong)] pl-3">
+                      <div className="text-[var(--fg-dim)] leading-relaxed">{r.explanation}</div>
+                      <div className="text-[11.5px] text-[var(--fg-mute)] mono">
+                        Provenance: {r.provenance.collectorId ? `live collector (${r.provenance.collectorId})` : r.provenance.sourceUrl ? "linked source" : "no linked source"} · verified by {r.provenance.verifiedBy ?? "—"} · {r.sourceCount} source(s)
+                      </div>
+                      {r.provenance.sourceUrl && (
+                        <a href={r.provenance.sourceUrl} target="_blank" rel="noreferrer" className="link w-fit break-all">
+                          {r.provenance.sourceTitle ?? r.provenance.sourceUrl} <span aria-hidden>↗</span>
+                        </a>
+                      )}
+                      {r.qualityScore.unknownFlags.length > 0 && (
+                        <div className="text-[11.5px] tone-text" data-tone="alert">Uncertainty: {r.qualityScore.unknownFlags.join(", ")}</div>
+                      )}
                     </div>
-                    {r.provenance.sourceUrl && (
-                      <a href={r.provenance.sourceUrl} target="_blank" rel="noreferrer" className="text-[12px] text-[var(--accent)] hover:underline">
-                        {r.provenance.sourceTitle ?? r.provenance.sourceUrl} ↗
-                      </a>
-                    )}
-                    {r.qualityScore.unknownFlags.length > 0 && (
-                      <div className="mt-1 text-[11px] text-[#fb923c]">Uncertainty: {r.qualityScore.unknownFlags.join(", ")}</div>
-                    )}
                   </details>
-                </div>
+                </li>
               ))}
-            </div>
+            </ol>
           )}
         </div>
       </div>
     </div>
   );
+}
+
+function stripEmoji(label: string): string {
+  // FRESHNESS_EMOJI_LABEL leads with a status emoji; the coloured signal replaces it.
+  return label.replace(/^\S+\s+/, "");
 }
 
 function capabilitiesLabel(r: { codingCapability: number | null; visionSupport: boolean; reasoningSupport: boolean; toolCalling: boolean }): string {
@@ -164,9 +214,11 @@ function apiFormatLabel(a: AccessType): string {
 
 function Field({ label, value, warn }: { label: string; value: string; warn?: boolean }) {
   return (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-[10.5px] uppercase tracking-wider text-[var(--fg-mute)]">{label}</span>
-      <span className="mono text-[var(--fg)]" style={warn ? { color: "#fbbf24" } : undefined}>{value}</span>
+    <div className="flex flex-col gap-0.5 min-w-0">
+      <dt className="eyebrow !text-[10px]">{label}</dt>
+      <dd className={`text-[12.5px] break-words ${warn ? "tone-text" : "text-[var(--fg)]"}`} data-tone={warn ? "warn" : undefined}>
+        {value}
+      </dd>
     </div>
   );
 }

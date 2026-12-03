@@ -1,5 +1,8 @@
 import { getDb, isSeeded } from "./db";
 import { seedDatabase } from "./seed";
+import { getLatestCollectorSuccesses } from "./collector-freshness";
+import { expirationSortValue, isExpiringWithinDays } from "./expiring";
+import type { QuickSearchEntry } from "./quick-search";
 import type {
   Model,
   Provider,
@@ -14,6 +17,8 @@ import type {
   DataOrigin,
   FreshnessTier,
   CollectionMode,
+  ProviderCategory,
+  VerificationHistory,
 } from "./types";
 
 export function ensureSeeded(): void {
@@ -24,194 +29,215 @@ export function ensureSeeded(): void {
 
 const FREE_STATUSES: AvailabilityStatus[] = ["available", "limited", "degraded", "temporarily_free"];
 
+type SqlRow = Record<string, unknown>;
+
+function text(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value == null ? "" : String(value);
+}
+
+function nullableText(value: unknown): string | null {
+  return value == null ? null : text(value);
+}
+
+function nullableNumber(value: unknown): number | null {
+  if (typeof value === "number") return value;
+  return typeof value === "bigint" ? Number(value) : null;
+}
+
+function numberOrZero(value: unknown): number {
+  return nullableNumber(value) ?? 0;
+}
+
 function parseArr(v: unknown): string[] {
   if (!v) return [];
-  if (Array.isArray(v)) return v as string[];
+  if (Array.isArray(v)) return v.filter((item): item is string => typeof item === "string");
+  if (typeof v !== "string") return [];
   try {
-    const p = JSON.parse(v as string);
-    return Array.isArray(p) ? p : [];
+    const p: unknown = JSON.parse(v);
+    return Array.isArray(p) ? p.filter((item): item is string => typeof item === "string") : [];
   } catch {
     return [];
   }
 }
 
-function rowToModel(r: any): Model {
+function rowToModel(r: SqlRow): Model {
   return {
-    id: r.id,
-    name: r.name,
-    providerId: r.provider_id,
-    family: r.family,
-    version: r.version,
-    releaseDate: r.release_date,
-    contextWindow: r.context_window,
-    maxOutputTokens: r.max_output_tokens,
+    id: text(r.id),
+    name: text(r.name),
+    providerId: text(r.provider_id),
+    family: nullableText(r.family),
+    version: nullableText(r.version),
+    releaseDate: nullableText(r.release_date),
+    contextWindow: nullableNumber(r.context_window),
+    maxOutputTokens: nullableNumber(r.max_output_tokens),
     inputModalities: parseArr(r.input_modalities),
     outputModalities: parseArr(r.output_modalities),
     visionSupport: !!r.vision_support,
     toolCalling: !!r.tool_calling,
     structuredOutput: !!r.structured_output,
     reasoningSupport: !!r.reasoning_support,
-    codingCapability: r.coding_capability,
+    codingCapability: nullableNumber(r.coding_capability),
     isOpenSource: !!r.is_open_source,
-    license: r.license,
-    officialPageUrl: r.official_page_url,
-    documentationUrl: r.documentation_url,
-    description: r.description,
+    license: nullableText(r.license),
+    officialPageUrl: nullableText(r.official_page_url),
+    documentationUrl: nullableText(r.documentation_url),
+    description: nullableText(r.description),
   };
 }
 
-function rowToProvider(r: any): Provider {
+function rowToProvider(r: SqlRow): Provider {
   return {
-    id: r.id,
-    name: r.name,
-    category: r.category,
-    websiteUrl: r.website_url,
-    apiDocsUrl: r.api_docs_url,
-    pricingUrl: r.pricing_url,
+    id: text(r.id),
+    name: text(r.name),
+    category: text(r.category) as ProviderCategory,
+    websiteUrl: nullableText(r.website_url),
+    apiDocsUrl: nullableText(r.api_docs_url),
+    pricingUrl: nullableText(r.pricing_url),
     hasFreeTier: !!r.has_free_tier,
-    freeCreditsAmount: r.free_credits_amount,
-    freeCreditsCurrency: r.free_credits_currency,
-    rateLimitRpm: r.rate_limit_rpm,
-    rateLimitTpm: r.rate_limit_tpm,
-    dailyRequestLimit: r.daily_request_limit,
-    monthlyTokenLimit: r.monthly_token_limit,
+    freeCreditsAmount: nullableNumber(r.free_credits_amount),
+    freeCreditsCurrency: text(r.free_credits_currency),
+    rateLimitRpm: nullableNumber(r.rate_limit_rpm),
+    rateLimitTpm: nullableNumber(r.rate_limit_tpm),
+    dailyRequestLimit: nullableNumber(r.daily_request_limit),
+    monthlyTokenLimit: nullableNumber(r.monthly_token_limit),
     requiresPaymentMethod: !!r.requires_payment_method,
     requiresSignup: !!r.requires_signup,
     geographicRestrictions: parseArr(r.geographic_restrictions),
-    termsRestrictions: r.terms_restrictions,
-    status: r.status,
-    lastVerifiedAt: r.last_verified_at,
-    verificationConfidence: r.verification_confidence,
-    dataOrigin: (r.data_origin ?? "seed") as DataOrigin,
+    termsRestrictions: nullableText(r.terms_restrictions),
+    status: text(r.status) as AvailabilityStatus,
+    lastVerifiedAt: nullableText(r.last_verified_at),
+    verificationConfidence: text(r.verification_confidence) as VerificationConfidence,
+    dataOrigin: text(r.data_origin ?? "seed") as DataOrigin,
   };
 }
 
-function rowToAvailability(r: any): Availability {
+function rowToAvailability(r: SqlRow): Availability {
   return {
-    id: r.id,
-    modelId: r.model_id,
-    providerId: r.provider_id,
-    harnessId: r.harness_id,
-    accessType: r.access_type,
-    freeQuotaValue: r.free_quota_value,
-    freeQuotaUnit: r.free_quota_unit,
-    freeQuotaPeriod: r.free_quota_period,
-    rateLimitRpm: r.rate_limit_rpm,
-    rateLimitTpm: r.rate_limit_tpm,
-    dailyLimit: r.daily_limit,
-    monthlyLimit: r.monthly_limit,
-    inputPricePerMillion: r.input_price_per_million,
-    outputPricePerMillion: r.output_price_per_million,
-    currency: r.currency,
+    id: text(r.id),
+    modelId: text(r.model_id),
+    providerId: text(r.provider_id),
+    harnessId: nullableText(r.harness_id),
+    accessType: text(r.access_type) as AccessType,
+    freeQuotaValue: nullableNumber(r.free_quota_value),
+    freeQuotaUnit: nullableText(r.free_quota_unit),
+    freeQuotaPeriod: nullableText(r.free_quota_period),
+    rateLimitRpm: nullableNumber(r.rate_limit_rpm),
+    rateLimitTpm: nullableNumber(r.rate_limit_tpm),
+    dailyLimit: nullableNumber(r.daily_limit),
+    monthlyLimit: nullableNumber(r.monthly_limit),
+    inputPricePerMillion: nullableNumber(r.input_price_per_million),
+    outputPricePerMillion: nullableNumber(r.output_price_per_million),
+    currency: text(r.currency),
     requiresApiKey: !!r.requires_api_key,
     requiresPaymentMethod: !!r.requires_payment_method,
     paymentRequirementKnown: !!r.payment_requirement_known,
     requiresSignup: !!r.requires_signup,
     geographicRestrictions: parseArr(r.geographic_restrictions),
-    apiFormat: r.api_format,
-    customEndpointUrl: r.custom_endpoint_url,
-    status: r.status,
+    apiFormat: nullableText(r.api_format),
+    customEndpointUrl: nullableText(r.custom_endpoint_url),
+    status: text(r.status) as AvailabilityStatus,
     isActive: !!r.is_active,
-    sourceUrl: r.source_url,
-    sourceTitle: r.source_title,
-    sourceType: r.source_type,
-    lastVerifiedAt: r.last_verified_at,
-    verificationMethod: r.verification_method,
-verificationConfidence: r.verification_confidence,
-  verificationNotes: r.verification_notes,
-  dataOrigin: (r.data_origin ?? "seed") as DataOrigin,
-  collectionMode: (r.collection_mode ?? "live") as CollectionMode,
-  expiresAt: r.expires_at ?? null,
-  verifiedBy: r.verified_by ?? null,
+    sourceUrl: nullableText(r.source_url),
+    sourceTitle: nullableText(r.source_title),
+    sourceType: nullableText(r.source_type),
+    lastVerifiedAt: nullableText(r.last_verified_at),
+    verificationMethod: nullableText(r.verification_method),
+    verificationConfidence: text(r.verification_confidence) as VerificationConfidence,
+    verificationNotes: nullableText(r.verification_notes),
+    dataOrigin: text(r.data_origin ?? "seed") as DataOrigin,
+    collectionMode: text(r.collection_mode ?? "live") as CollectionMode,
+    expiresAt: nullableText(r.expires_at),
+    verifiedBy: nullableText(r.verified_by),
   };
 }
 
-function rowToHarness(r: any): Harness {
+function rowToHarness(r: SqlRow): Harness {
   return {
-    id: r.id,
-    name: r.name,
-    websiteUrl: r.website_url,
-    documentationUrl: r.documentation_url,
+    id: text(r.id),
+    name: text(r.name),
+    websiteUrl: nullableText(r.website_url),
+    documentationUrl: nullableText(r.documentation_url),
     supportsCustomOpenaiEndpoint: !!r.supports_custom_openai_endpoint,
     supportsAnthropicEndpoint: !!r.supports_anthropic_endpoint,
     supportsOpenrouterRouting: !!r.supports_openrouter_routing,
     authMethods: parseArr(r.auth_methods),
-    description: r.description,
+    description: nullableText(r.description),
   };
 }
 
-function rowToChange(r: any): ChangeHistory {
+function rowToChange(r: SqlRow): ChangeHistory {
   return {
-    id: r.id,
-    entityType: r.entity_type,
-    entityId: r.entity_id,
-    fieldChanged: r.field_changed,
-    oldValue: r.old_value,
-    newValue: r.new_value,
-    changeSource: r.change_source,
-    sourceUrl: r.source_url,
-    detectedAt: r.detected_at,
-    verifiedAt: r.verified_at,
-    verifiedBy: r.verified_by ?? null,
-    notes: r.notes,
+    id: text(r.id),
+    entityType: text(r.entity_type),
+    entityId: text(r.entity_id),
+    fieldChanged: nullableText(r.field_changed),
+    oldValue: nullableText(r.old_value),
+    newValue: nullableText(r.new_value),
+    changeSource: nullableText(r.change_source),
+    sourceUrl: nullableText(r.source_url),
+    detectedAt: text(r.detected_at),
+    verifiedAt: nullableText(r.verified_at),
+    verifiedBy: nullableText(r.verified_by),
+    notes: nullableText(r.notes),
   };
 }
 
-function rowToSource(r: any): Source {
+function rowToSource(r: SqlRow): Source {
   return {
-    id: r.id,
-    url: r.url,
-    title: r.title,
-    sourceType: r.source_type,
-    providerId: r.provider_id,
-    modelId: r.model_id,
-    availabilityId: r.availability_id,
-    claimSupported: r.claim_supported,
-    dateDiscovered: r.date_discovered,
-    dateLastChecked: r.date_last_checked,
+    id: text(r.id),
+    url: text(r.url),
+    title: nullableText(r.title),
+    sourceType: nullableText(r.source_type),
+    providerId: nullableText(r.provider_id),
+    modelId: nullableText(r.model_id),
+    availabilityId: nullableText(r.availability_id),
+    claimSupported: nullableText(r.claim_supported),
+    dateDiscovered: nullableText(r.date_discovered),
+    dateLastChecked: nullableText(r.date_last_checked),
     isVerified: !!r.is_verified,
-    reliability: (r.reliability ?? "unknown") as VerificationConfidence,
-    lastCheckedAt: r.last_checked_at ?? null,
-    lastChangedAt: r.last_changed_at ?? null,
-    notes: r.notes ?? null,
+    reliability: text(r.reliability ?? "unknown") as VerificationConfidence,
+    lastCheckedAt: nullableText(r.last_checked_at),
+    lastChangedAt: nullableText(r.last_changed_at),
+    notes: nullableText(r.notes),
   };
 }
 
-function rowToHc(r: any): HarnessCompat {
+function rowToHc(r: SqlRow): HarnessCompat {
   return {
-    id: r.id,
-    modelId: r.model_id,
-    harnessId: r.harness_id,
-    providerId: r.provider_id,
-    authMethod: r.auth_method,
+    id: text(r.id),
+    modelId: text(r.model_id),
+    harnessId: text(r.harness_id),
+    providerId: nullableText(r.provider_id),
+    authMethod: nullableText(r.auth_method),
     requiresApiKey: !!r.requires_api_key,
     supportsDirectly: !!r.supports_directly,
     worksWithCustomEndpoint: !!r.works_with_custom_endpoint,
     worksWithOpenrouter: !!r.works_with_openrouter,
-    setupDifficulty: r.setup_difficulty,
-    knownLimitations: r.known_limitations,
-    freeStatus: r.free_status,
-    lastVerifiedAt: r.last_verified_at,
-    verificationConfidence: r.verification_confidence,
-    sourceUrl: r.source_url,
-    dataOrigin: (r.data_origin ?? "seed") as DataOrigin,
+    setupDifficulty: nullableText(r.setup_difficulty),
+    knownLimitations: nullableText(r.known_limitations),
+    freeStatus: nullableText(r.free_status),
+    lastVerifiedAt: nullableText(r.last_verified_at),
+    verificationConfidence: text(r.verification_confidence) as VerificationConfidence,
+    sourceUrl: nullableText(r.source_url),
+    dataOrigin: text(r.data_origin ?? "seed") as DataOrigin,
   };
 }
 
-function rowToVerificationHistory(r: any) {
+function rowToVerificationHistory(r: SqlRow): VerificationHistory {
   return {
-    id: r.id,
-    availabilityId: r.availability_id,
-    modelId: r.model_id ?? null,
-    providerId: r.provider_id ?? null,
-    verifiedBy: r.verified_by ?? null,
-    verifiedAt: r.verified_at,
-    previousConfidence: r.previous_confidence ?? null,
-    previousStatus: r.previous_status ?? null,
-    newConfidence: r.new_confidence ?? null,
-    newStatus: r.new_status ?? null,
-    sourceIds: r.source_ids ?? null,
-    notes: r.notes ?? null,
+    id: text(r.id),
+    availabilityId: text(r.availability_id),
+    modelId: nullableText(r.model_id),
+    providerId: nullableText(r.provider_id),
+    verifiedBy: nullableText(r.verified_by),
+    verifiedAt: text(r.verified_at),
+    previousConfidence: nullableText(r.previous_confidence) as VerificationConfidence | null,
+    previousStatus: nullableText(r.previous_status) as AvailabilityStatus | null,
+    newConfidence: nullableText(r.new_confidence) as VerificationConfidence | null,
+    newStatus: nullableText(r.new_status) as AvailabilityStatus | null,
+    sourceIds: nullableText(r.source_ids),
+    notes: nullableText(r.notes),
   };
 }
 
@@ -222,39 +248,57 @@ function rowToVerificationHistory(r: any) {
 export function getAllModels(): Model[] {
   ensureSeeded();
   const db = getDb();
-  return (db.prepare("SELECT * FROM models ORDER BY name").all() as any[]).map(rowToModel);
+  return db.prepare("SELECT * FROM models ORDER BY name").all().map(rowToModel);
 }
 
 export function getModel(id: string): Model | null {
   ensureSeeded();
   const db = getDb();
-  const r = db.prepare("SELECT * FROM models WHERE id = ?").get(id) as any;
+  const r = db.prepare("SELECT * FROM models WHERE id = ?").get(id);
   return r ? rowToModel(r) : null;
 }
 
 export function getAllProviders(): Provider[] {
   ensureSeeded();
   const db = getDb();
-  return (db.prepare("SELECT * FROM providers ORDER BY name").all() as any[]).map(rowToProvider);
+  return db.prepare("SELECT * FROM providers ORDER BY name").all().map(rowToProvider);
 }
 
 export function getProvider(id: string): Provider | null {
   ensureSeeded();
   const db = getDb();
-  const r = db.prepare("SELECT * FROM providers WHERE id = ?").get(id) as any;
+  const r = db.prepare("SELECT * FROM providers WHERE id = ?").get(id);
   return r ? rowToProvider(r) : null;
 }
 
 export function getAllHarnesses(): Harness[] {
   ensureSeeded();
   const db = getDb();
-  return (db.prepare("SELECT * FROM harnesses ORDER BY name").all() as any[]).map(rowToHarness);
+  return db.prepare("SELECT * FROM harnesses ORDER BY name").all().map(rowToHarness);
+}
+
+/** Expose only the searchable entity names and IDs to the site-wide client search. */
+export function getQuickSearchIndex(): QuickSearchEntry[] {
+  ensureSeeded();
+  const db = getDb();
+  const models = db.prepare("SELECT id, name FROM models ORDER BY name").all()
+    .map((row) => ({ id: text(row.id), name: text(row.name) }));
+  const providers = db.prepare("SELECT id, name FROM providers ORDER BY name").all()
+    .map((row) => ({ id: text(row.id), name: text(row.name) }));
+  const harnesses = db.prepare("SELECT id, name FROM harnesses ORDER BY name").all()
+    .map((row) => ({ id: text(row.id), name: text(row.name) }));
+
+  return [
+    ...models.map(({ id, name }) => ({ id, name, type: "model" as const })),
+    ...providers.map(({ id, name }) => ({ id, name, type: "provider" as const })),
+    ...harnesses.map(({ id, name }) => ({ id, name, type: "harness" as const })),
+  ];
 }
 
 export function getHarness(id: string): Harness | null {
   ensureSeeded();
   const db = getDb();
-  const r = db.prepare("SELECT * FROM harnesses WHERE id = ?").get(id) as any;
+  const r = db.prepare("SELECT * FROM harnesses WHERE id = ?").get(id);
   return r ? rowToHarness(r) : null;
 }
 
@@ -262,32 +306,45 @@ export function getAvailability(filters: { modelId?: string; providerId?: string
   ensureSeeded();
   const db = getDb();
   let sql = "SELECT * FROM availability WHERE 1=1";
-  const args: any[] = [];
+  const args: string[] = [];
   if (filters.modelId) { sql += " AND model_id = ?"; args.push(filters.modelId); }
   if (filters.providerId) { sql += " AND provider_id = ?"; args.push(filters.providerId); }
   if (filters.harnessId) { sql += " AND harness_id = ?"; args.push(filters.harnessId); }
   if (filters.status) { sql += " AND status = ?"; args.push(filters.status); }
   if (filters.activeOnly) { sql += " AND is_active = 1"; }
   sql += " ORDER BY status, provider_id";
-  return (db.prepare(sql).all(...args) as any[]).map(rowToAvailability);
+  return db.prepare(sql).all(...args).map(rowToAvailability);
 }
 
 export function getHarnessCompat(filters: { modelId?: string; harnessId?: string; providerId?: string } = {}): HarnessCompat[] {
   ensureSeeded();
   const db = getDb();
   let sql = "SELECT * FROM model_harness_compatibility WHERE 1=1";
-  const args: any[] = [];
+  const args: string[] = [];
   if (filters.modelId) { sql += " AND model_id = ?"; args.push(filters.modelId); }
   if (filters.harnessId) { sql += " AND harness_id = ?"; args.push(filters.harnessId); }
   if (filters.providerId) { sql += " AND provider_id = ?"; args.push(filters.providerId); }
-  return (db.prepare(sql).all(...args) as any[]).map(rowToHc);
+  return db.prepare(sql).all(...args).map(rowToHc);
+}
+
+export function getHarnessVerificationQueue(): HarnessCompat[] {
+  const now = Date.now();
+  const maxAgeMs = STALE_THRESHOLD_DAYS * 24 * 60 * 60 * 1000;
+  return getHarnessCompat().filter((compat) => {
+    const verifiedAt = compat.lastVerifiedAt ? Date.parse(compat.lastVerifiedAt) : Number.NaN;
+    return compat.dataOrigin !== "production" ||
+      compat.verificationConfidence !== "verified" ||
+      !Number.isFinite(verifiedAt) ||
+      verifiedAt > now ||
+      now - verifiedAt > maxAgeMs;
+  });
 }
 
 export function getSources(filters: { providerId?: string; modelId?: string; availabilityId?: string } = {}): Source[] {
   ensureSeeded();
   const db = getDb();
   let sql = "SELECT s.* FROM sources s";
-  const args: any[] = [];
+  const args: string[] = [];
   const where: string[] = [];
   if (filters.availabilityId) {
     sql += " JOIN availability_sources aus ON aus.source_id = s.id";
@@ -298,30 +355,276 @@ export function getSources(filters: { providerId?: string; modelId?: string; ava
   if (filters.modelId) { where.push("s.model_id = ?"); args.push(filters.modelId); }
   if (where.length) sql += " WHERE " + where.join(" AND ");
   sql += " ORDER BY s.reliability DESC, s.title";
-  return (db.prepare(sql).all(...args) as any[]).map(rowToSource);
+  return db.prepare(sql).all(...args).map(rowToSource);
 }
 
 export function getAvailabilitySources(availabilityId: string): Source[] {
   return getSources({ availabilityId });
 }
 
-export function getVerificationHistory(availabilityId: string): any[] {
+export function getVerificationHistory(availabilityId: string): VerificationHistory[] {
   ensureSeeded();
   const db = getDb();
-  return (db.prepare("SELECT * FROM verification_history WHERE availability_id = ? ORDER BY verified_at DESC").all(availabilityId) as any[]).map(rowToVerificationHistory);
+  return db.prepare("SELECT * FROM verification_history WHERE availability_id = ? ORDER BY verified_at DESC")
+    .all(availabilityId).map(rowToVerificationHistory);
+}
+
+export function getRecentVerificationHistory(limit = 50): VerificationHistory[] {
+  ensureSeeded();
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  return db.prepare(
+    "SELECT * FROM verification_history ORDER BY verified_at DESC, id DESC LIMIT ?",
+  ).all(safeLimit).map(rowToVerificationHistory);
 }
 
 export function getChanges(limit = 50): ChangeHistory[] {
   ensureSeeded();
   const db = getDb();
-  return (db.prepare("SELECT * FROM change_history ORDER BY detected_at DESC LIMIT ?").all(limit) as any[]).map(rowToChange);
+  return db.prepare("SELECT * FROM change_history ORDER BY detected_at DESC, id DESC LIMIT ?")
+    .all(limit).map(rowToChange);
+}
+
+export interface ChangePageFilters {
+  category?: string | null;
+  provider?: string | null;
+  model?: string | null;
+}
+
+export interface ChangePageOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface ChangePageResult {
+  changes: ChangeHistory[];
+  /** Raw history-row count after all supplied filters. */
+  total: number;
+  /** Counts for each categorized result after provider/model filters, before category filtering. */
+  categoryCounts: Record<string, number>;
+  limit: number;
+  offset: number;
+}
+
+const CLASSIFIED_CHANGES_CTE = `
+  WITH normalized_changes AS (
+    SELECT
+      ch.*,
+      LOWER(COALESCE(ch.new_value, '')) AS new_lower,
+      LOWER(COALESCE(ch.old_value, '')) AS old_lower,
+      CASE
+        WHEN instr(ch.entity_id, '__') > 0
+          THEN substr(ch.entity_id, 1, instr(ch.entity_id, '__') - 1)
+        ELSE ch.entity_id
+      END AS derived_model_id,
+      CASE
+        WHEN instr(ch.entity_id, '__') > 0
+          THEN substr(ch.entity_id, instr(ch.entity_id, '__') + 2)
+        ELSE NULL
+      END AS derived_provider_id
+    FROM change_history ch
+  ),
+  classified_changes AS (
+    SELECT
+      normalized_changes.*,
+      CASE
+        WHEN field_changed = 'added' THEN 'became_free'
+        WHEN field_changed = 'removed' THEN 'removed'
+        WHEN field_changed = 'status_change'
+          AND new_lower LIKE '%unavailable%'
+          AND old_lower NOT LIKE '%unavailable%' THEN 'removed'
+        WHEN field_changed = 'status_change'
+          AND new_lower NOT LIKE '%unavailable%'
+          AND old_lower LIKE '%unavailable%' THEN 'restored'
+        WHEN field_changed = 'status_change'
+          AND (new_lower LIKE '%free%' OR new_lower LIKE '%available%' OR new_lower LIKE '%tier%' OR new_lower LIKE '%limited%')
+          AND (old_lower LIKE '%paid%' OR old_lower LIKE '%unavailable%') THEN 'became_free'
+        WHEN field_changed = 'status_change'
+          AND (new_lower LIKE '%paid%' OR new_lower LIKE '%unavailable%')
+          AND (old_lower LIKE '%free%' OR old_lower LIKE '%available%' OR old_lower LIKE '%tier%') THEN 'became_paid'
+        WHEN field_changed = 'status_change' THEN 'provider_changed'
+        WHEN field_changed IN ('quota_change', 'rate_limit_change')
+          AND (
+            (new_lower || old_lower) LIKE '%decreas%'
+            OR (new_lower || old_lower) LIKE '%reduced%'
+            OR (new_lower || old_lower) LIKE '%cut%'
+            OR (new_lower || old_lower) LIKE '%lower%'
+            OR (new_lower || old_lower) LIKE '%down%'
+          ) THEN 'limit_decreased'
+        WHEN field_changed IN ('quota_change', 'rate_limit_change') THEN 'limit_increased'
+        WHEN field_changed = 'pricing_change'
+          AND (new_lower LIKE '%paid%' OR new_lower LIKE '%price%' OR new_lower LIKE '%cost%')
+          AND old_lower LIKE '%free%' THEN 'became_paid'
+        WHEN field_changed = 'pricing_change'
+          AND new_lower LIKE '%free%'
+          AND (old_lower LIKE '%paid%' OR old_lower LIKE '%price%' OR old_lower LIKE '%cost%') THEN 'became_free'
+        WHEN field_changed IN ('pricing_change', 'provider_change') THEN 'provider_changed'
+        ELSE NULL
+      END AS category
+    FROM normalized_changes
+  )
+`;
+
+function changePageWhere(
+  filters: ChangePageFilters,
+  includeCategory: boolean,
+): { sql: string; args: string[] } {
+  const clauses = ["1 = 1"];
+  const args: string[] = [];
+  if (filters.provider) {
+    clauses.push("(derived_provider_id IS NULL OR derived_provider_id = ?)");
+    args.push(filters.provider);
+  }
+  if (filters.model) {
+    clauses.push("derived_model_id = ?");
+    args.push(filters.model);
+  }
+  if (includeCategory && filters.category) {
+    clauses.push("category = ?");
+    args.push(filters.category);
+  }
+  return { sql: clauses.join(" AND "), args };
+}
+
+/** Fetch a stable, filtered page of the change archive and global category counts. */
+export function getChangePage(
+  filters: ChangePageFilters = {},
+  options: ChangePageOptions = {},
+): ChangePageResult {
+  ensureSeeded();
+  const db = getDb();
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(Math.trunc(options.limit!), 1), 500)
+    : 50;
+  const offset = Number.isFinite(options.offset)
+    ? Math.min(Math.max(Math.trunc(options.offset!), 0), Number.MAX_SAFE_INTEGER)
+    : 0;
+  const where = changePageWhere(filters, true);
+  const baseWhere = changePageWhere(filters, false);
+
+  const totalRow = db.prepare(
+    `${CLASSIFIED_CHANGES_CTE}
+     SELECT COUNT(*) AS total
+       FROM classified_changes
+      WHERE ${where.sql}`,
+  ).get(...where.args);
+  const rows = db.prepare(
+    `${CLASSIFIED_CHANGES_CTE}
+     SELECT *
+       FROM classified_changes
+      WHERE ${where.sql}
+      ORDER BY detected_at DESC, id DESC
+      LIMIT ? OFFSET ?`,
+  ).all(...where.args, limit, offset);
+  const countRows = db.prepare(
+    `${CLASSIFIED_CHANGES_CTE}
+     SELECT category, COUNT(*) AS count
+       FROM classified_changes
+      WHERE ${baseWhere.sql}
+        AND category IS NOT NULL
+      GROUP BY category`,
+  ).all(...baseWhere.args)
+    .map((row) => ({ category: text(row.category), count: numberOrZero(row.count) }));
+  const categoryCounts = Object.fromEntries(countRows.map((row) => [row.category, row.count]));
+
+  return {
+    changes: rows.map(rowToChange),
+    total: numberOrZero(totalRow?.total),
+    categoryCounts,
+    limit,
+    offset,
+  };
+}
+
+export type SeoEntityType = "model" | "provider" | "harness";
+
+/**
+ * Return the newest verification or change timestamp relevant to a sitemap URL.
+ * With no entity, this gives the latest site-wide data update for collection pages.
+ */
+export function getLatestVerifiedOrChangedAt(
+  entity?: { type: SeoEntityType; id: string },
+): string | null {
+  ensureSeeded();
+  const db = getDb();
+  let verificationWhere = "1 = 1";
+  let verificationArgs: string[] = [];
+  let changeWhere = "1 = 1";
+  let changeArgs: string[] = [];
+
+  if (entity?.type === "model") {
+    verificationWhere = "model_id = ?";
+    verificationArgs = [entity.id];
+    changeWhere = `(
+      (ch.entity_type = 'model' AND ch.entity_id = ?)
+      OR (
+        ch.entity_type = 'availability'
+        AND EXISTS (
+          SELECT 1 FROM availability a
+          WHERE a.model_id = ?
+            AND (a.id = ch.entity_id OR a.model_id || '__' || a.provider_id = ch.entity_id)
+        )
+      )
+    )`;
+    changeArgs = [entity.id, entity.id];
+  } else if (entity?.type === "provider") {
+    verificationWhere = "provider_id = ?";
+    verificationArgs = [entity.id];
+    changeWhere = `(
+      (ch.entity_type = 'provider' AND ch.entity_id = ?)
+      OR (
+        ch.entity_type = 'availability'
+        AND EXISTS (
+          SELECT 1 FROM availability a
+          WHERE a.provider_id = ?
+            AND (a.id = ch.entity_id OR a.model_id || '__' || a.provider_id = ch.entity_id)
+        )
+      )
+    )`;
+    changeArgs = [entity.id, entity.id];
+  } else if (entity?.type === "harness") {
+    verificationWhere = "1 = 0";
+    changeWhere = "ch.entity_type = 'harness' AND ch.entity_id = ?";
+    changeArgs = [entity.id];
+  }
+
+  const sql = `
+    WITH relevant_changes AS (
+      SELECT ch.detected_at, ch.verified_at
+      FROM change_history ch
+      WHERE ${changeWhere}
+    )
+    SELECT updated_at
+    FROM (
+      SELECT verified_at AS updated_at
+      FROM verification_history
+      WHERE ${verificationWhere}
+      UNION ALL
+      SELECT detected_at AS updated_at
+      FROM relevant_changes
+      WHERE detected_at IS NOT NULL
+      UNION ALL
+      SELECT verified_at AS updated_at
+      FROM relevant_changes
+      WHERE verified_at IS NOT NULL
+    )
+    WHERE updated_at IS NOT NULL AND trim(updated_at) <> ''
+    ORDER BY datetime(updated_at) DESC
+    LIMIT 1
+  `;
+  const row = db.prepare(sql).get(...changeArgs, ...verificationArgs) as
+    | { updated_at?: unknown }
+    | undefined;
+  return typeof row?.updated_at === "string" && Number.isFinite(Date.parse(row.updated_at))
+    ? row.updated_at
+    : null;
 }
 
 // ---------------------------------------------------------------------------
 // Freshness classification — the heart of "data freshness as a first-class system"
 // ---------------------------------------------------------------------------
 
-const STALE_THRESHOLD_DAYS = 30;
+export const STALE_THRESHOLD_DAYS = 30;
 
 export function classifyFreshness(a: Availability, thresholdDays = STALE_THRESHOLD_DAYS): FreshnessTier {
   if (a.status === "unavailable") return "unavailable";
@@ -425,15 +728,15 @@ export interface Graph {
 
 export function loadGraph(includeHistorical = false): Graph {
   const db = getDb();
-  const models = (db.prepare("SELECT * FROM models").all() as any[]).map(rowToModel);
-  const providers = (db.prepare("SELECT * FROM providers").all() as any[]).map(rowToProvider);
-  const allAvail = (db.prepare("SELECT * FROM availability").all() as any[]).map(rowToAvailability);
+  const models = db.prepare("SELECT * FROM models").all().map(rowToModel);
+  const providers = db.prepare("SELECT * FROM providers").all().map(rowToProvider);
+  const allAvail = db.prepare("SELECT * FROM availability").all().map(rowToAvailability);
   const avail = includeHistorical ? allAvail : allAvail.filter((a) => a.isActive);
-  const hc = (db.prepare("SELECT * FROM model_harness_compatibility").all() as any[]).map(rowToHc);
-  const links = (db.prepare(`
+  const hc = db.prepare("SELECT * FROM model_harness_compatibility").all().map(rowToHc);
+  const links = db.prepare(`
     SELECT aus.availability_id, s.* FROM availability_sources aus
     JOIN sources s ON s.id = aus.source_id
-  `).all() as any[]);
+  `).all();
 
   const modelMap = new Map(models.map((m) => [m.id, m]));
   const providerMap = new Map(providers.map((p) => [p.id, p]));
@@ -450,8 +753,9 @@ export function loadGraph(includeHistorical = false): Graph {
   const sourcesByAvail = new Map<string, Source[]>();
   for (const r of links) {
     const s = rowToSource(r);
-    if (!sourcesByAvail.has(r.availability_id)) sourcesByAvail.set(r.availability_id, []);
-    sourcesByAvail.get(r.availability_id)!.push(s);
+    const availabilityId = text(r.availability_id);
+    if (!sourcesByAvail.has(availabilityId)) sourcesByAvail.set(availabilityId, []);
+    sourcesByAvail.get(availabilityId)!.push(s);
   }
   return { models, modelMap, providerMap, availByModel, hcByModel, sourcesByAvail };
 }
@@ -602,28 +906,33 @@ export function getCrossProviderRoutes(modelId: string): CrossProviderRoute[] {
              OR a.access_type IN ('free_tier','free_credits','free_with_limits','free_through_aggregator','free_through_harness','temporarily_free')
             THEN 0 ELSE 1 END), p.name`
     )
-    .all(key) as any[];
-  return rows.map((r: any) => ({
-    availabilityId: r.availability_id,
-    modelId: r.model_id,
-    modelName: r.model_name,
-    providerId: r.provider_id,
-    providerName: r.provider_name,
-    providerCategory: r.provider_category,
-    accessType: r.access_type as AccessType,
-    status: r.status,
-    isFree: isRouteFree(r.access_type as AccessType, r.input_price_per_million, r.output_price_per_million),
-    inputPricePerMillion: r.input_price_per_million,
-    outputPricePerMillion: r.output_price_per_million,
-    rateLimitRpm: r.rate_limit_rpm,
-    rateLimitTpm: r.rate_limit_tpm,
-    dailyLimit: r.daily_limit,
+    .all(key);
+  return rows.map((r) => {
+    const accessType = text(r.access_type) as AccessType;
+    const inputPricePerMillion = nullableNumber(r.input_price_per_million);
+    const outputPricePerMillion = nullableNumber(r.output_price_per_million);
+    return {
+    availabilityId: text(r.availability_id),
+    modelId: text(r.model_id),
+    modelName: text(r.model_name),
+    providerId: text(r.provider_id),
+    providerName: text(r.provider_name),
+    providerCategory: text(r.provider_category),
+    accessType,
+    status: text(r.status),
+    isFree: isRouteFree(accessType, inputPricePerMillion, outputPricePerMillion),
+    inputPricePerMillion,
+    outputPricePerMillion,
+    rateLimitRpm: nullableNumber(r.rate_limit_rpm),
+    rateLimitTpm: nullableNumber(r.rate_limit_tpm),
+    dailyLimit: nullableNumber(r.daily_limit),
     requiresApiKey: !!r.requires_api_key,
     requiresPaymentMethod: !!r.requires_payment_method,
     requiresSignup: !!r.requires_signup,
-    verificationConfidence: r.verification_confidence,
-    lastVerifiedAt: r.last_verified_at,
-  }));
+    verificationConfidence: text(r.verification_confidence),
+    lastVerifiedAt: nullableText(r.last_verified_at),
+  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -649,11 +958,32 @@ export interface ModelFilters {
   verified?: VerificationConfidence[];
   origin?: DataOrigin[];
   collection_mode?: CollectionMode[];
+  expiring?: number;
   sort?: "live-first" | "relevance" | "context" | "coding" | "recent" | "freshness" | "reliability";
+}
+
+function earliestExpiringFreeRoute(view: ModelView, days: number, now: number): number {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const { availability } of view.routes) {
+    if (
+      !isFreeAccess(availability) ||
+      !isRouteFree(
+        availability.accessType,
+        availability.inputPricePerMillion,
+        availability.outputPricePerMillion,
+      ) ||
+      !isExpiringWithinDays(availability.expiresAt, days, now)
+    ) {
+      continue;
+    }
+    earliest = Math.min(earliest, expirationSortValue(availability.expiresAt));
+  }
+  return earliest;
 }
 
 export function queryModels(f: ModelFilters): ModelView[] {
   let views = getModelViews().filter((m) => m.freeRouteCount > 0 || f.q);
+  const expiringNow = f.expiring === undefined ? undefined : Date.now();
 
   if (f.q) {
     const q = f.q.toLowerCase();
@@ -702,6 +1032,11 @@ export function queryModels(f: ModelFilters): ModelView[] {
   if (f.apiKeyRequired === true) views = views.filter((m) => m.routes.some((r) => r.availability.requiresApiKey));
   if (f.apiKeyRequired === false) views = views.filter((m) => m.routes.some((r) => !r.availability.requiresApiKey));
   if (f.minContext) views = views.filter((m) => (m.contextWindow ?? 0) >= f.minContext!);
+  if (f.expiring !== undefined && expiringNow !== undefined) {
+    views = views.filter((view) =>
+      Number.isFinite(earliestExpiringFreeRoute(view, f.expiring!, expiringNow)),
+    );
+  }
 
   switch (f.sort) {
     case "context":
@@ -733,6 +1068,13 @@ export function queryModels(f: ModelFilters): ModelView[] {
       // Relevance: capability first, NOT number of routes — avoid rewarding a
       // model merely for being listed through many providers.
       views.sort((a, b) => (b.codingCapability ?? 0) - (a.codingCapability ?? 0) || (b.contextWindow ?? 0) - (a.contextWindow ?? 0));
+  }
+  if (f.expiring !== undefined && expiringNow !== undefined) {
+    views.sort((a, b) =>
+      earliestExpiringFreeRoute(a, f.expiring!, expiringNow) -
+        earliestExpiringFreeRoute(b, f.expiring!, expiringNow) ||
+      a.id.localeCompare(b.id),
+    );
   }
   return views;
 }
@@ -935,6 +1277,24 @@ export function detectContradictions(): DataIssue[] {
     }
   }
 
+  const brokenSources = getDb().prepare(
+    `SELECT id, title, consecutive_failures
+       FROM sources
+      WHERE last_check_status = 'broken'
+        AND consecutive_failures >= 2
+      ORDER BY id`
+  ).all() as { id: string; title: string | null; consecutive_failures: number }[];
+  for (const source of brokenSources) {
+    const title = source.title ? ` "${source.title}"` : "";
+    issues.push({
+      severity: "warning",
+      entityType: "source",
+      entityId: source.id,
+      code: "broken_source",
+      message: `Source${title} failed ${source.consecutive_failures} consecutive liveness checks (HTTP 404/410 or DNS).`,
+    });
+  }
+
   return issues;
 }
 
@@ -1073,7 +1433,12 @@ export function getDataState(): DataState {
     .prepare(
       "SELECT data_origin, provider_id, COUNT(*) AS c FROM availability WHERE is_active = 1 GROUP BY data_origin, provider_id"
     )
-    .all() as { data_origin: string; provider_id: string; c: number }[];
+    .all()
+    .map((row) => ({
+      data_origin: text(row.data_origin),
+      provider_id: text(row.provider_id),
+      c: numberOrZero(row.c),
+    }));
   let seedRouteCount = 0;
   let liveRouteCount = 0;
   const liveProviders = new Set<string>();
@@ -1118,10 +1483,46 @@ export interface CollectorRunRow {
   summary: string | null;
 }
 
+function rowToCollectorRun(row: SqlRow): CollectorRunRow {
+  return {
+    id: text(row.id),
+    collector: text(row.collector),
+    started_at: text(row.started_at),
+    finished_at: nullableText(row.finished_at),
+    status: text(row.status),
+    dry_run: numberOrZero(row.dry_run),
+    models_discovered: numberOrZero(row.models_discovered),
+    free_models: numberOrZero(row.free_models),
+    models_added: numberOrZero(row.models_added),
+    models_changed: numberOrZero(row.models_changed),
+    models_removed: numberOrZero(row.models_removed),
+    free_routes_added: numberOrZero(row.free_routes_added),
+    free_routes_removed: numberOrZero(row.free_routes_removed),
+    error_count: numberOrZero(row.error_count),
+    warning_count: numberOrZero(row.warning_count),
+    error_message: nullableText(row.error_message),
+    summary: nullableText(row.summary),
+  };
+}
+
 export function getLastCollectorRuns(limit = 20): CollectorRunRow[] {
   ensureSeeded();
   const db = getDb();
-  return db.prepare("SELECT * FROM collector_runs ORDER BY started_at DESC LIMIT ?").all(limit) as CollectorRunRow[];
+  return db.prepare("SELECT * FROM collector_runs ORDER BY started_at DESC LIMIT ?")
+    .all(limit).map(rowToCollectorRun);
+}
+
+export interface LatestSuccessfulCollectorRun {
+  providerName: string;
+  finishedAt: string;
+}
+
+export function getLatestSuccessfulCollectorRuns(): LatestSuccessfulCollectorRun[] {
+  ensureSeeded();
+  return getLatestCollectorSuccesses().map(({ providerName, finishedAt }) => ({
+    providerName,
+    finishedAt,
+  }));
 }
 
 export function getDashboardStats(): DashboardStats {

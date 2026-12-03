@@ -12,6 +12,8 @@
 
 # testing
 /coverage
+/test-results/
+/playwright-report/
 
 # next.js
 /.next/
@@ -52,4 +54,3 @@ apex-freeai-today.png
 
 # local-only project docs (author-only, not shared in the repo)
 /docs/
-

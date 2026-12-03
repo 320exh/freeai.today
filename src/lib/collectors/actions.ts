@@ -28,6 +28,14 @@ function bool(v: boolean | null | undefined): number {
   return v ? 1 : 0;
 }
 
+function rowText(value: unknown): string {
+  return typeof value === "string" ? value : value == null ? "" : String(value);
+}
+
+function rowNullableText(value: unknown): string | null {
+  return value == null ? null : rowText(value);
+}
+
 /**
  * The ONLY place collector output is written to the database. Implements the
  * shared `CollectorSink` contract (so the generic orchestrator still works)
@@ -200,7 +208,7 @@ export class DbCollectorSink implements CollectorSink {
 
   upsertModelRow(m: NormalizedModelRow): { added: boolean; changed: boolean; changedFields: string[] } {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id) as any;
+    const existing = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
     if (!existing) {
       const cols = [
         "id", "name", "provider_id", "family", "version", "release_date", "context_window", "max_output_tokens",
@@ -250,13 +258,25 @@ export class DbCollectorSink implements CollectorSink {
       bool(m.structuredOutput), bool(m.reasoningSupport), bool(m.isOpenSource), m.officialPageUrl, m.description, m.id
     );
 
+    const modelPropertyByField: Record<string, keyof NormalizedModelRow> = {
+      context_window: "contextWindow",
+      name: "name",
+      input_modalities: "inputModalities",
+      output_modalities: "outputModalities",
+      vision_support: "visionSupport",
+      tool_calling: "toolCalling",
+      structured_output: "structuredOutput",
+      reasoning_support: "reasoningSupport",
+      description: "description",
+      official_page_url: "officialPageUrl",
+    };
     for (const field of changes) {
       this.recordChange({
         entityType: "model",
         entityId: m.id,
         fieldChanged: field,
-        oldValue: String((existing as any)[field] ?? ""),
-        newValue: String((m as any)[field] ?? ""),
+        oldValue: String(existing[field] ?? ""),
+        newValue: String(m[modelPropertyByField[field]] ?? ""),
         changeSource: "automated",
         sourceUrl: OPENROUTER_SOURCE_URL,
         notes: "Changed in OpenRouter catalog during live collection.",
@@ -271,7 +291,7 @@ export class DbCollectorSink implements CollectorSink {
     reactivated: boolean;
   } {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id) as any;
+    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id);
 
     if (!existing) {
       const cols = [
@@ -395,8 +415,8 @@ export class DbCollectorSink implements CollectorSink {
       modelId: a.modelId,
       providerId: a.providerId,
       verifiedBy: `collector:${a.providerId}`,
-      previousConf: existing.verification_confidence,
-      previousStatus: existing.status,
+        previousConf: rowNullableText(existing.verification_confidence),
+        previousStatus: rowNullableText(existing.status),
       newConf: a.confidence,
       newStatus: a.status,
       notes: reactivated ? "Re-activated by live collector." : "Updated by live collector.",
@@ -407,7 +427,7 @@ export class DbCollectorSink implements CollectorSink {
 
   markRemoved(availabilityId: string, reason?: string): boolean {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId) as any;
+    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
     if (!existing || existing.is_active !== 1) return false;
     const note = reason ?? "Model no longer present in the OpenRouter live catalog.";
     db.prepare(
@@ -427,12 +447,12 @@ export class DbCollectorSink implements CollectorSink {
     });
     this.appendVerificationHistory({
       availabilityId,
-      modelId: existing.model_id,
-      providerId: existing.provider_id,
+      modelId: rowNullableText(existing.model_id),
+      providerId: rowNullableText(existing.provider_id),
       verifiedBy: `collector:${existing.provider_id}`,
-      previousConf: existing.verification_confidence,
-      previousStatus: existing.status,
-      newConf: existing.verification_confidence,
+      previousConf: rowNullableText(existing.verification_confidence),
+      previousStatus: rowNullableText(existing.status),
+      newConf: rowNullableText(existing.verification_confidence),
       newStatus: "unavailable",
       notes: note,
     });

@@ -10,6 +10,7 @@ import {
   type Graph,
   type ModelView,
 } from "./queries";
+import { getDb } from "./db";
 import type {
   Availability,
   Model,
@@ -24,6 +25,11 @@ import type {
   ProviderCategory,
 } from "./types";
 import { ACCESS_WHY } from "./format";
+import {
+  compareExpirationDates,
+  DEFAULT_EXPIRING_DAYS,
+  isExpiringWithinDays,
+} from "./expiring";
 
 // ===========================================================================
 // Unified Free Access Route — the single representation used by /free, the
@@ -119,9 +125,13 @@ const REL_RANK: Record<VerificationConfidence, number> = {
 
 let _routeCache: FreeAccessRoute[] | null = null;
 let _modelCache: Map<string, Model> | null = null;
+let _routeCacheDataVersion: number | null = null;
 
 export function buildFreeAccessRoutes(force = false): FreeAccessRoute[] {
-  if (_routeCache && !force) return _routeCache;
+  const { data_version: dataVersion } = getDb()
+    .prepare("PRAGMA data_version")
+    .get() as { data_version: number };
+  if (_routeCache && !force && _routeCacheDataVersion === dataVersion) return _routeCache;
   const g = loadGraph();
   _modelCache = g.modelMap;
   const harnesses = getAllHarnesses();
@@ -199,12 +209,23 @@ export function buildFreeAccessRoutes(force = false): FreeAccessRoute[] {
     }
   }
   _routeCache = out;
+  _routeCacheDataVersion = dataVersion;
   return out;
 }
 
 export function invalidateRouteCache(): void {
   _routeCache = null;
   _modelCache = null;
+  _routeCacheDataVersion = null;
+}
+
+export function getExpiringFreeRoutes(
+  days = DEFAULT_EXPIRING_DAYS,
+  now: number | Date = Date.now(),
+): FreeAccessRoute[] {
+  return buildFreeAccessRoutes()
+    .filter((route) => route.isFree && isExpiringWithinDays(route.expiresAt, days, now))
+    .sort((a, b) => compareExpirationDates(a.expiresAt, b.expiresAt) || a.routeId.localeCompare(b.routeId));
 }
 
 function isFreeAccessLocal(a: Availability): boolean {
@@ -417,6 +438,7 @@ export interface RouteFilters {
   verified?: VerificationConfidence[];
   freshness?: FreshnessTier[];
   freeOnly?: boolean;
+  expiring?: number;
 }
 
 export function filterFreeAccessRoutes(routes: FreeAccessRoute[], f: RouteFilters): FreeAccessRoute[] {
@@ -448,6 +470,9 @@ export function filterFreeAccessRoutes(routes: FreeAccessRoute[], f: RouteFilter
   if (f.apiKeyRequired === true) out = out.filter((r) => r.requiresApiKey);
   if (f.apiKeyRequired === false) out = out.filter((r) => !r.requiresApiKey);
   if (f.harness) out = out.filter((r) => r.harnessCompatible.some((h) => h.toLowerCase().includes(f.harness!.toLowerCase())));
+  if (f.expiring !== undefined) {
+    out = out.filter((r) => isExpiringWithinDays(r.expiresAt, f.expiring!));
+  }
   return out;
 }
 

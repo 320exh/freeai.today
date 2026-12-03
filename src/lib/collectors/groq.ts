@@ -207,7 +207,7 @@ function deriveModalities(raw: GroqModel, id: string): {
 // Normalization — frozen snapshot path (offline fallback)
 // ---------------------------------------------------------------------------
 
-export function normalizeGroqModel(raw: GroqModel, providerId: string = GROQ_PROVIDER_ID): NormalizedModel {
+export function normalizeGroqModel(raw: GroqModel, providerId: string = GROQ_PROVIDER_ID): NormalizedModel<GroqModel> {
   const externalId = externalIdOf(raw.name);
   const modelId = externalId; // unprefixed — matches direct-provider convention (like Gemini)
   const availId = `${modelId}__${providerId}`;
@@ -307,7 +307,7 @@ export function normalizeGroqModel(raw: GroqModel, providerId: string = GROQ_PRO
     };
   }
 
-  return { model, availability, isFree, free, raw: raw as any };
+  return { model, availability, isFree, free, raw };
 }
 
 // ---------------------------------------------------------------------------
@@ -763,7 +763,7 @@ export class GroqCollector {
   }
 
   /** Full normalized model + availability (used by run.ts). */
-  normalizeRecord(raw: GroqModel): NormalizedModel {
+  normalizeRecord(raw: GroqModel): NormalizedModel<GroqModel> {
     if (this.live) {
       const externalId = externalIdOf(raw.name);
       const d = this.decide(externalId);
@@ -833,7 +833,7 @@ export class GroqCollector {
         };
       }
 
-      return { model, availability, isFree: d.isFree, free, raw: raw as any };
+      return { model, availability, isFree: d.isFree, free, raw };
     }
     return normalizeGroqModel(raw);
   }

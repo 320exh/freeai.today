@@ -2,6 +2,9 @@
   "name": "nextapp2",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -10,13 +13,21 @@
     "lint": "eslint .",
     "lint:prune": "eslint . --prune-suppressions",
     "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:seed": "tsx scripts/seed-e2e-db.ts",
+    "db:backup": "tsx scripts/db-backup.ts",
+    "db:restore": "tsx scripts/db-restore.ts",
     "collect:openrouter": "tsx src/lib/collectors/cli.ts --collector=openrouter",
     "collect:openrouter:dry": "tsx src/lib/collectors/cli.ts --collector=openrouter --dry-run",
     "collect:gemini": "tsx src/lib/collectors/cli.ts --collector=gemini",
     "collect:gemini:dry": "tsx src/lib/collectors/cli.ts --collector=gemini --dry-run",
     "collect:groq": "tsx src/lib/collectors/cli.ts --collector=groq",
     "collect:groq:dry": "tsx src/lib/collectors/cli.ts --collector=groq --dry-run",
+    "collect:sambanova": "tsx src/lib/collectors/cli.ts --collector=sambanova",
+    "collect:sambanova:dry": "tsx src/lib/collectors/cli.ts --collector=sambanova --dry-run",
     "collect:all": "tsx scripts/collect-all.ts",
+    "collect:health": "tsx scripts/collect-health.ts",
+    "check:sources": "tsx scripts/check-sources.ts",
     "smoke:deploy": "tsx scripts/deploy-smoke.ts"
   },
   "dependencies": {
@@ -25,8 +36,10 @@
     "react-dom": "19.2.8"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
+    "@types/node": "^24.19.4",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "dotenv": "^17.4.2",

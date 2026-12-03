@@ -25,6 +25,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadEnv } from "../src/lib/collectors/loadEnv";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -69,6 +70,14 @@ function hasFlag(v: string | undefined): boolean {
 async function httpStatus(url: string, headers?: Record<string, string>): Promise<number> {
   const res = await fetch(url, { headers, redirect: "manual" });
   return res.status;
+}
+
+async function isExpectedUnauthenticatedAdminResponse(res: Response): Promise<boolean> {
+  const challenge = res.headers.get("www-authenticate") ?? "";
+  if (res.status === 401 && challenge.includes("FreeAI.today Admin")) return true;
+  if (res.status !== 200) return false;
+  if (!(res.headers.get("x-robots-tag") ?? "").toLowerCase().includes("noindex")) return false;
+  return (await res.text()).includes("Under construction");
 }
 
 function escapeRegex(s: string): string {
@@ -142,6 +151,21 @@ function envCheck(unit: string) {
   }
 }
 
+async function collectorHealthCheck() {
+  try {
+    const { formatCollectorHealthStatus, getCollectorHealthStatuses } =
+      await import("../src/lib/collector-health");
+    const statuses = getCollectorHealthStatuses();
+    for (const status of statuses) {
+      const detail = formatCollectorHealthStatus(status);
+      if (status.healthy) pass(`collector-health:${status.id}`, detail);
+      else fail(`collector-health:${status.id}`, detail);
+    }
+  } catch {
+    fail("collector-health", "collector history is unavailable");
+  }
+}
+
 async function httpChecks(baseUrl: string) {
   const publicPaths = ["/", "/api/models/free", "/models", "/api/providers"];
   for (const p of publicPaths) {
@@ -154,14 +178,46 @@ async function httpChecks(baseUrl: string) {
   }
 
   try {
-    const s = await httpStatus(baseUrl + "/admin");
-    if (s === 401) pass("admin unauthenticated", "401 as expected");
-    else if (s === 500) {
-      fail(
-        "admin unauthenticated",
-        `status 500 — ADMIN_PASSWORD_HASH may be unset (verifyBasicAuth throws); expected 401`
-      );
-    } else fail("admin unauthenticated", `expected 401, got ${s}`);
+    const res = await fetch(baseUrl + "/api/health", { redirect: "manual" });
+    if (res.status === 401) {
+      skip("health", "preview gate requires credentials; health endpoint not checked");
+    } else if (!res.ok) {
+      fail("health", `status ${res.status}`);
+    } else {
+      const body: unknown = await res.json();
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "ok" in body &&
+        body.ok === true &&
+        "db" in body &&
+        body.db === "ok" &&
+        "lastCollectorSuccessAgeMinutes" in body &&
+        (body.lastCollectorSuccessAgeMinutes === null ||
+          (typeof body.lastCollectorSuccessAgeMinutes === "number" &&
+            Number.isFinite(body.lastCollectorSuccessAgeMinutes) &&
+            body.lastCollectorSuccessAgeMinutes >= 0))
+      ) {
+        const age = body.lastCollectorSuccessAgeMinutes;
+        pass(
+          "health",
+          `db=ok; last successful collection ${age === null ? "unknown" : `${age} min ago`}`,
+        );
+      } else {
+        fail("health", "response did not match the health contract");
+      }
+    }
+  } catch (e) {
+    fail("health", `unreachable: ${(e as Error).message}`);
+  }
+
+  try {
+    const res = await fetch(baseUrl + "/admin", { redirect: "manual" });
+    if (await isExpectedUnauthenticatedAdminResponse(res)) {
+      pass("admin unauthenticated", `status ${res.status}; admin UI withheld`);
+    } else {
+      fail("admin unauthenticated", `status ${res.status}; expected an admin challenge or no-index construction page`);
+    }
   } catch (e) {
     fail("admin unauthenticated", `unreachable: ${(e as Error).message}`);
   }
@@ -172,9 +228,16 @@ async function httpChecks(baseUrl: string) {
     const good = `Basic ${Buffer.from(`${user}:${pw}`).toString("base64")}`;
     const bad = `Basic ${Buffer.from(`${user}:wrong-password`).toString("base64")}`;
     const goodStatus = await httpStatus(baseUrl + "/admin", { Authorization: good });
-    const badStatus = await httpStatus(baseUrl + "/admin", { Authorization: bad });
+    const badResponse = await fetch(baseUrl + "/admin", {
+      headers: { Authorization: bad },
+      redirect: "manual",
+    });
     goodStatus === 200 ? pass("admin valid-creds", `200`) : fail("admin valid-creds", `got ${goodStatus}`);
-    badStatus === 401 ? pass("admin bad-creds", "401 as expected") : fail("admin bad-creds", `got ${badStatus}`);
+    if (await isExpectedUnauthenticatedAdminResponse(badResponse)) {
+      pass("admin bad-creds", `status ${badResponse.status}; admin UI withheld`);
+    } else {
+      fail("admin bad-creds", `status ${badResponse.status}; admin UI was not withheld`);
+    }
   } else {
     skip(
       "admin valid-creds",
@@ -299,11 +362,13 @@ async function restartPersistence(baseUrl: string, unit: string, beforeCount: nu
 }
 
 async function main() {
+  loadEnv();
   const args = parseArgs(process.argv.slice(2));
   const baseUrl = args["base-url"] ?? process.env.SMOKE_BASE_URL ?? "http://localhost:3000";
   const unit = args.unit ?? "freeai";
 
   envCheck(unit);
+  await collectorHealthCheck();
   await httpChecks(baseUrl);
   const before = await dbReadable(baseUrl);
   await liveProviderData(baseUrl);

@@ -88,7 +88,15 @@ export class RateLimiter {
     this.clock = clock ?? { now: () => Date.now() };
   }
 
+  check(ip: string): RateLimitResult {
+    return this.evaluate(ip, false);
+  }
+
   limit(ip: string): RateLimitResult {
+    return this.evaluate(ip, true);
+  }
+
+  private evaluate(ip: string, consume: boolean): RateLimitResult {
     const now = this.clock.now();
     const cutoff = now - this.opts.windowMs;
     const timestamps = (this.store.get(ip) ?? []).filter((t) => t > cutoff);
@@ -97,6 +105,10 @@ export class RateLimiter {
       const oldest = timestamps[0];
       const retryAfterSec = Math.max(1, Math.ceil((oldest + this.opts.windowMs - now) / 1000));
       return { limited: true, remaining: 0, retryAfterSec };
+    }
+
+    if (!consume) {
+      return { limited: false, remaining: this.opts.max - timestamps.length, retryAfterSec: 0 };
     }
 
     timestamps.push(now);

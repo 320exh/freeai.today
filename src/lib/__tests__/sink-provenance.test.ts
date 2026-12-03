@@ -38,12 +38,19 @@ function insertRow(values: Record<string, unknown>) {
   const cols = ["id", "model_id", "provider_id", "access_type", "status", "is_active", "data_origin", "verification_confidence", "verification_method", "verified_by", "last_verified_at"];
   const db = getDb();
   db.prepare(`INSERT INTO availability (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(
-    ...cols.map((c) => values[c] ?? null)
+    ...cols.map((c) => {
+      const value = values[c];
+      if (value == null) return null;
+      if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") return value;
+      return null;
+    })
   );
 }
 
 function getRow(id: string) {
-  return getDb().prepare("SELECT * FROM availability WHERE id = ?").get(id) as any;
+  const row = getDb().prepare("SELECT * FROM availability WHERE id = ?").get(id);
+  if (!row) throw new Error(`Availability row ${id} was not found`);
+  return row;
 }
 
 describe("DbCollectorSink provenance preservation (Decision 3, §14c)", () => {

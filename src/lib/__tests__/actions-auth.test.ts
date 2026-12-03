@@ -10,6 +10,11 @@ vi.mock("next/headers", () => ({
 
 import { markVerified, adminVerifyRoute, addAvailability, reportChange, adminRunCollector } from "@/lib/actions";
 
+function requiredRow(row: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!row) throw new Error("Expected a change-history row");
+  return row;
+}
+
 describe("server action authorization", () => {
   it("markVerified uses authenticated username as verified_by", async () => {
     const model = getFreeModels()[0];
@@ -67,8 +72,7 @@ describe("server action authorization", () => {
       sourceUrl: "https://example.com/source",
     });
 
-    const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id) as any;
-    expect(change).toBeDefined();
+    const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id));
     expect(change.verified_by).toBe("admin");
     expect(change.change_source).toBe("admin_add");
   });
@@ -90,8 +94,7 @@ describe("server action authorization", () => {
       notes: "test report",
     });
 
-    const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId) as any;
-    expect(change).toBeDefined();
+    const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId));
     expect(change.verified_by).toBe("admin");
     expect(change.change_source).toBe("user_report");
   });

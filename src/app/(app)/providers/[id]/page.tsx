@@ -1,16 +1,33 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { JsonLd } from "@/components/JsonLd";
 import { getProvider, getAvailability, getAllModels, getSources, getChanges, classifyFreshness } from "@/lib/queries";
-import { AccessBadge, CategoryBadge, ConfidenceBadge, FreshnessBadge, StatusPill, OpenBadge } from "@/components/ui";
+import { isIndexableProvider } from "@/lib/seo";
+import { buildDetailSocialMetadata } from "@/lib/social";
+import { buildBreadcrumbList } from "@/lib/structured-data";
+import { AccessBadge, BackLink, CategoryBadge, ConfidenceBadge, EmptyState, ExternalLink, FreshnessBadge, KV, OpenBadge, SectionHead, Signal, StatusIcon, StatusPill } from "@/components/ui";
 import { formatQuota, daysAgo } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
   const p = getProvider(id);
-  if (!p) return { title: "Provider not found" };
-  return { title: `Free AI access via ${p.name}`, description: `${p.name}: free tier, credits, rate limits and signup requirements for AI models.` };
+  if (!p) return { title: "Provider not found", robots: { index: false, follow: false } };
+  const title = `Free AI access via ${p.name}`;
+  const description = `${p.name} provider details, free model availability, limits and signup requirements.`;
+  return {
+    title,
+    description,
+    alternates: { canonical: `/providers/${encodeURIComponent(id)}` },
+    ...buildDetailSocialMetadata({
+      title,
+      description,
+      path: `/providers/${encodeURIComponent(id)}`,
+    }),
+    ...(!isIndexableProvider(p) ? { robots: { index: false, follow: false } } : {}),
+  };
 }
 
 export default async function ProviderPage({ params }: { params: Promise<{ id: string }> }) {
@@ -29,98 +46,129 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
   const changes = getChanges().filter((c) => c.entityId.includes(id));
 
   return (
-    <div className="flex flex-col gap-6">
-      <Link href="/providers" className="text-[13px] text-[var(--fg-dim)] hover:text-[var(--fg)]">← All providers</Link>
+    <div className="flex flex-col gap-8">
+      <JsonLd
+        data={buildBreadcrumbList([
+          { name: "Home", path: "/" },
+          { name: "Providers", path: "/providers" },
+          { name: p.name, path: `/providers/${encodeURIComponent(p.id)}` },
+        ])}
+      />
+      <BackLink href="/providers">All providers</BackLink>
 
-      <header className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-        <div className="flex flex-col gap-2">
+      <header className="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-6 pb-6 border-b border-[var(--ink)]">
+        <div className="flex flex-col gap-3 min-w-0">
           <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight">{p.name}</h1>
             <CategoryBadge category={p.category} />
             <StatusPill status={p.status} />
           </div>
-          <div className="flex items-center gap-3 text-[13px] text-[var(--fg-dim)]">
-            {p.hasFreeTier && <span className="text-[#60a5fa]">● Free tier</span>}
-            {p.freeCreditsAmount != null && <span className="text-[#c084fc]">● ${p.freeCreditsAmount} free credits</span>}
-            {!p.requiresPaymentMethod && <span className="text-[#34d399]">● No card required</span>}
-            {p.requiresSignup ? <span>● Signup required</span> : <span>● No signup</span>}
-          </div>
-          <div className="flex items-center gap-2 mt-1">
-            {p.websiteUrl && <a href={p.websiteUrl} target="_blank" rel="noreferrer" className="btn py-1">Website ↗</a>}
-            {p.pricingUrl && <a href={p.pricingUrl} target="_blank" rel="noreferrer" className="btn py-1">Pricing ↗</a>}
-            {p.apiDocsUrl && <a href={p.apiDocsUrl} target="_blank" rel="noreferrer" className="btn py-1">API docs ↗</a>}
-          </div>
+          <h1 className="display text-[32px] sm:text-[42px]">{p.name}</h1>
+          <ul className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[13px]">
+            {p.hasFreeTier && <li><Signal tone="info" strong>Free tier</Signal></li>}
+            {p.freeCreditsAmount != null && <li><Signal tone="plum" strong>${p.freeCreditsAmount} free credits</Signal></li>}
+            {!p.requiresPaymentMethod && <li><Signal tone="ok" strong>No card required</Signal></li>}
+            <li><Signal tone="neutral">{p.requiresSignup ? "Signup required" : "No signup"}</Signal></li>
+          </ul>
+          {(p.websiteUrl || p.pricingUrl || p.apiDocsUrl) && (
+            <div className="flex items-center gap-4 flex-wrap text-[13px] mt-1">
+              {p.websiteUrl && <ExternalLink href={p.websiteUrl}>Website</ExternalLink>}
+              {p.pricingUrl && <ExternalLink href={p.pricingUrl}>Pricing</ExternalLink>}
+              {p.apiDocsUrl && <ExternalLink href={p.apiDocsUrl}>API docs</ExternalLink>}
+            </div>
+          )}
         </div>
-        <div className="card p-4 flex flex-col gap-2 min-w-[220px]">
-          <div className="flex justify-between text-[13px]"><span className="text-[var(--fg-dim)]">Free models</span><span className="text-[var(--accent)] font-semibold">{avail.length}</span></div>
-          <div className="flex justify-between text-[13px]"><span className="text-[var(--fg-dim)]">Rate limit</span><span className="mono">{p.rateLimitRpm ? `${p.rateLimitRpm}/min` : "—"}</span></div>
-          <div className="flex justify-between text-[13px]"><span className="text-[var(--fg-dim)]">Daily limit</span><span className="mono">{p.dailyRequestLimit?.toLocaleString() ?? "—"}</span></div>
-          <div className="flex justify-between text-[13px]"><span className="text-[var(--fg-dim)]">Confidence</span><ConfidenceBadge conf={p.verificationConfidence} /></div>
-          <div className="text-[11.5px] text-[var(--fg-mute)] border-t border-[var(--border)] pt-2">verified {daysAgo(p.lastVerifiedAt)}</div>
-        </div>
+        <aside className="sheet px-4 py-2 ruled self-start" aria-label="Provider facts">
+          <KV label="Free models"><span className="num text-[18px] font-medium">{avail.length}</span></KV>
+          <KV label="Rate limit"><span className="num">{p.rateLimitRpm ? `${p.rateLimitRpm}/min` : "—"}</span></KV>
+          <KV label="Daily limit"><span className="num">{p.dailyRequestLimit?.toLocaleString() ?? "—"}</span></KV>
+          <KV label="Confidence"><ConfidenceBadge conf={p.verificationConfidence} /></KV>
+          <div className="py-2 text-[11.5px] text-[var(--fg-mute)] num">verified {daysAgo(p.lastVerifiedAt)}</div>
+        </aside>
       </header>
 
       {p.termsRestrictions && (
-        <div className="card p-3 text-[13px] text-[var(--fg-dim)] border-l-2" style={{ borderLeftColor: "#fbbf24" }}>
+        <div className="notice" data-tone="warn">
+          <span className="eyebrow block mb-1 tone-text">Terms &amp; restrictions</span>
           {p.termsRestrictions}
         </div>
       )}
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Free models available here</h2>
+        <SectionHead title="Free models available here" count={avail.length} />
         {avail.length === 0 ? (
-          <div className="card p-6 text-[var(--fg-dim)]">No currently-free models tracked for this provider.</div>
+          <EmptyState>No currently-free models tracked for this provider.</EmptyState>
         ) : (
-          <div className="grid gap-2">
-            {avail.map((a) => {
-              const m = modelMap.get(a.modelId);
-              if (!m) return null;
-              return (
-                <Link key={a.id} href={`/models/${m.id}`} className="card card-hover p-3 flex items-center gap-3 flex-wrap">
-                  <span className="text-lg">{a.status === "available" ? "🟢" : a.status === "limited" ? "🟡" : a.status === "degraded" ? "🟠" : "🔵"}</span>
-                  <span className="font-medium min-w-[160px]">{m.name}</span>
-                  <OpenBadge open={m.isOpenSource} />
-                  <AccessBadge type={a.accessType} short />
-                  <span className="text-[12.5px] text-[var(--fg-dim)] mono">{formatQuota(a)}</span>
-                  <span className="ml-auto flex items-center gap-2">
-                    <FreshnessBadge tier={classifyFreshness(a)} />
-                    <ConfidenceBadge conf={a.verificationConfidence} />
-                    <span className="text-[11.5px] text-[var(--fg-mute)]">{daysAgo(a.lastVerifiedAt)}</span>
-                  </span>
-                </Link>
-              );
-            })}
+          <div className="sheet table-wrap scrollbar-thin">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Access</th>
+                  <th>Free quota</th>
+                  <th>Freshness</th>
+                  <th>Confidence</th>
+                  <th className="r">Verified</th>
+                </tr>
+              </thead>
+              <tbody>
+                {avail.map((a) => {
+                  const m = modelMap.get(a.modelId);
+                  if (!m) return null;
+                  return (
+                    <tr key={a.id}>
+                      <td className="min-w-[200px]">
+                        <span className="flex items-center gap-2">
+                          <StatusIcon status={a.status} />
+                          <Link href={`/models/${m.id}`} className="font-medium link-quiet">{m.name}</Link>
+                          <OpenBadge open={m.isOpenSource} />
+                        </span>
+                      </td>
+                      <td><AccessBadge type={a.accessType} short /></td>
+                      <td className="num text-[12.5px] whitespace-nowrap">{formatQuota(a)}</td>
+                      <td><FreshnessBadge tier={classifyFreshness(a)} /></td>
+                      <td><ConfidenceBadge conf={a.verificationConfidence} /></td>
+                      <td className="r num text-[12px] text-[var(--fg-mute)] whitespace-nowrap">{daysAgo(a.lastVerifiedAt)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </section>
 
-      <div className="grid md:grid-cols-2 gap-6">
-        <div className="flex flex-col gap-3">
-          <h2 className="text-lg font-semibold">Sources</h2>
-          {sources.length === 0 ? <div className="card p-5 text-[var(--fg-dim)] text-[13px]">No sources linked.</div> : (
-            <div className="card divide-y divide-[var(--border)]">
+      <div className="grid md:grid-cols-2 gap-x-8 gap-y-10">
+        <section className="flex flex-col gap-3">
+          <SectionHead title="Sources" count={sources.length} />
+          {sources.length === 0 ? <EmptyState>No sources linked.</EmptyState> : (
+            <ul className="ruled">
               {sources.map((s) => (
-                <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className="block p-3 hover:bg-[var(--bg-elev2)]">
-                  <div className="font-medium">{s.title ?? s.url}</div>
-                  {s.claimSupported && <div className="text-[12px] text-[var(--fg-dim)] mt-0.5">{s.claimSupported}</div>}
-                </a>
+                <li key={s.id}>
+                  <a href={s.url} target="_blank" rel="noreferrer" className="row-link block py-2.5 px-1">
+                    <span className="font-medium text-[13.5px] break-words">{s.title ?? s.url} <span aria-hidden className="text-[var(--fg-mute)]">↗</span></span>
+                    {s.claimSupported && <span className="block text-[12.5px] text-[var(--fg-dim)] mt-0.5">{s.claimSupported}</span>}
+                  </a>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
-        </div>
-        <div className="flex flex-col gap-3">
-          <h2 className="text-lg font-semibold">Recent changes</h2>
-          {changes.length === 0 ? <div className="card p-5 text-[var(--fg-dim)] text-[13px]">No recorded changes.</div> : (
-            <div className="card divide-y divide-[var(--border)]">
+        </section>
+        <section className="flex flex-col gap-3">
+          <SectionHead title="Recent changes" count={changes.length} />
+          {changes.length === 0 ? <EmptyState>No recorded changes.</EmptyState> : (
+            <ul className="ruled">
               {changes.map((c) => (
-                <div key={c.id} className="p-3">
-                  <div className="flex items-center gap-2 text-[13px]"><span className="font-medium">{c.fieldChanged}</span><span className="text-[var(--fg-mute)] ml-auto text-[11px]">{daysAgo(c.detectedAt)}</span></div>
-                  {c.notes && <div className="text-[12px] text-[var(--fg-dim)] mt-0.5">{c.notes}</div>}
-                </div>
+                <li key={c.id} className="py-2.5 px-1">
+                  <div className="flex items-center gap-2 text-[13px]">
+                    <span className="mono text-[12px]">{c.fieldChanged}</span>
+                    <span className="num text-[var(--fg-mute)] ml-auto text-[11px]">{daysAgo(c.detectedAt)}</span>
+                  </div>
+                  {c.notes && <div className="text-[12.5px] text-[var(--fg-dim)] mt-0.5">{c.notes}</div>}
+                </li>
               ))}
-            </div>
+            </ul>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

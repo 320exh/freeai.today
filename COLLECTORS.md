@@ -2,9 +2,9 @@
 
 This document is the contract for FreeAI.today's automated data collectors. The **OpenRouter
 collector** (`src/lib/collectors/openrouter.ts`) is the first live collector and is the
-**reference template** for every provider that follows. Two further live collectors —
-**Gemini / Google AI Studio** (`gemini.ts`) and **Groq** (`groq.ts`) — follow the same contract
-and are documented below.
+**reference template** for every provider that follows. Three further live collectors —
+**Gemini / Google AI Studio** (`gemini.ts`), **Groq** (`groq.ts`), and **SambaNova Cloud**
+(`sambanova.ts`) — follow the same contract and are documented below.
 
 > Other providers in the app (OpenAI, Anthropic, Google, etc.) may still contain **seed/demo
 > data** only. Seed data is curated for the UI but is explicitly *not* live-verified.
@@ -157,6 +157,52 @@ Each imported route links to **two** official sources, because the free claim sp
 - `src-groq-rate-limits` — Free Plan rate-limits / free-tier definition
 
 This matches the app's "one claim, multiple evidence sources" model (see DATA_VERIFICATION.md).
+
+## How to run the SambaNova Cloud collector
+
+```bash
+# LIVE — writes to the database (data_origin = 'live_collector')
+npm run collect:sambanova
+
+# DRY RUN — fetches + normalizes, reports what would change, writes nothing
+npm run collect:sambanova:dry
+```
+
+For live discovery, set `SAMBANOVA_API_KEY` in server environment configuration (or local
+`.env.local`). The key must belong to a SambaCloud **Free Tier account with no payment method
+linked**. SambaNova's authenticated `GET https://api.sambanova.ai/v1/models` catalog is
+account/environment-scoped and does not identify the account tier; the collector cannot verify
+that prerequisite. Never put a key in source control. Without a key, the collector uses a
+clearly labeled, frozen snapshot of the official source and does not call SambaNova.
+
+### How SambaNova free access is classified
+
+The collector intersects two official sources:
+
+1. The authenticated `/v1/models` response supplies current model IDs and any returned context
+   and output-token limits.
+2. SambaNova's [Free Tier rate-limits documentation](https://docs.sambanova.ai/docs/en/models/rate-limits.md)
+   supplies positive free-tier evidence and per-model quotas.
+
+Only models present in both sources are emitted as free. A model's name or presence in the model
+catalog alone is never enough. A model no longer listed in the Free Tier table is deactivated as
+unavailable, not classified as paid. A live fetch or parse failure records a failed run and
+leaves existing model/availability rows untouched.
+
+The current Free Tier documentation lists:
+
+- `gpt-oss-120b` — 20 RPM, 20 requests/day, 200,000 tokens/day
+- `gemma-4-31B-it` — 20 RPM, 20 requests/day, 200,000 tokens/day
+
+The 200,000 TPD quota is stored as `free_quota_value = 200000`, unit `tokens`, period `day`;
+it is **not** misrepresented as TPM. RPM maps to `rate_limit_rpm`, and RPD maps to
+`daily_limit`. The docs do not establish per-token prices, so input/output prices remain null;
+the collector records Free Tier access, not a zero-priced inference claim.
+
+SambaNova labels all SambaCloud models Preview/evaluation-only, not for production, and subject
+to removal at short notice. Provider and model pages surface that restriction. Both official
+model documentation and the API catalog are retained as provenance alongside the Free Tier
+limits source. The model page is a shared official catalog rather than a dedicated per-model URL.
 
 ## How often should it run?
 

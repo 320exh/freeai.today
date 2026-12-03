@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/api-error";
+import { withRequestLogging } from "@/lib/server-logger";
 import { queryModels, getAllProviders, getAllHarnesses, type ModelFilters, type ModelView } from "@/lib/queries";
 import { serializeModelView } from "@/lib/api";
 import type { AccessType, VerificationConfidence, FreshnessTier, DataOrigin, CollectionMode } from "@/lib/types";
+import { parseExpiringDays } from "@/lib/expiring";
+import { withPublicApiCache } from "@/lib/public-api-cache";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,7 +64,7 @@ function boolParam(v: string | null): boolean | undefined {
   return undefined;
 }
 
-export function GET(req: Request) {
+export const GET = withRequestLogging("/api/models/free", (req: Request) => {
   try {
     const url = new URL(req.url);
     const p = url.searchParams;
@@ -87,6 +91,7 @@ export function GET(req: Request) {
       noSignup: boolParam(p.get("noSignup")) ?? false,
       apiKeyRequired: p.get("apiKeyRequired") ? (boolParam(p.get("apiKeyRequired")) ?? null) : null,
       minContext: toNum(p.get("minContext")),
+      expiring: parseExpiringDays(p.get("expiring")),
       sort: (p.get("sort") as ModelFilters["sort"]) || "live-first",
     };
 
@@ -102,7 +107,7 @@ export function GET(req: Request) {
       Object.entries(filters).filter(([, v]) => v !== undefined && v !== false && v !== "" && !(Array.isArray(v) && v.length === 0))
     );
 
-    return NextResponse.json({
+    return withPublicApiCache(req, NextResponse.json({
       count: all.length,
       limit,
       offset,
@@ -110,8 +115,8 @@ export function GET(req: Request) {
       freshness: freshnessBuckets,
       note: "Routes are classified by collection_mode: 'live' (live collector), 'frozen' (collector fallback), or 'seed' (curated demo data). Routes with collection_mode 'seed' or 'frozen' are NOT live-verified. Check the `freshness` and `collection_mode` fields per route.",
       models: page.map(serializeModelView),
-    });
+    }));
   } catch (err) {
-    return NextResponse.json({ error: "Failed to query models", detail: String(err) }, { status: 500 });
+    return apiErrorResponse(req, err, "Failed to query models");
   }
-}
+});

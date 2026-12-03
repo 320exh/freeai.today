@@ -9,10 +9,10 @@ rankings and a clear separation between demo/seed data and live-confirmed data.
 
 - **Next.js 16** (App Router) + **React 19** + **TypeScript**
 - **Tailwind CSS v4**
-- **`node:sqlite`** (Node 22+/24) as the single datastore — no separate DB server
+- **`node:sqlite`** (Node 24+) as the single datastore — no separate DB server
 - **Vitest** for unit/integration tests
 
-> Requires Node 22.5+ (the `node:sqlite` builtin). Developed on Node 24.16.
+> Requires Node.js 24 or newer. The minimum is declared in `package.json` and `.nvmrc`.
 
 ## Scripts
 
@@ -75,16 +75,19 @@ src/app/
 - `COLLECTORS.md` — **live collector contract, how to run them, what "free" means, and the
   checklist every new provider collector must satisfy**
 - `API.md` — JSON API surface
-- `DATA_VERIFICATION.md` — how freshness/verification works and the admin security model
-- `CONTRIBUTING.md` — adding models/providers/collectors, and the auth TODO
+- `DATA_VERIFICATION.md` — how freshness and verification work
+- `CONTRIBUTING.md` — contribution workflow
+- `SECURITY.md` — canonical preview-gate and authentication model
 
 ## Admin security (read this before deploying)
 
-Authentication is implemented via **HTTP Basic Auth** with a single admin identity.
-Before deploying, you **must** set the following environment variables:
+Authentication uses **HTTP Basic Auth** with a single admin identity. Before deploying, set
+`ADMIN_PASSWORD_HASH`; `ADMIN_USERNAME` is optional and defaults to `admin`.
 
 ```bash
+# Optional; defaults to admin.
 ADMIN_USERNAME=admin
+# Required scrypt hash.
 ADMIN_PASSWORD_HASH=salt:derived_key_hex
 ```
 
@@ -104,13 +107,7 @@ const password = 'your-strong-password';
 "
 ```
 
-- `/admin` and all `/admin/*` routes are protected by middleware.
-- All mutating server actions (`markVerified`, `adminVerifyRoute`, `addAvailability`, `reportChange`, `adminRunCollector`) independently verify credentials via `requireAdmin()`.
-- `POST /api/admin/collect/openrouter` and `POST /api/admin/collect/gemini` require authentication.
-  **Groq has no separate REST endpoint** — it is triggered from the admin UI (`/admin` → "Live
-  Collectors") via the `adminRunCollector` server action.
-- `GET /api/admin/collect/*` (read-only status) remain accessible.
-- CLI collector execution (`npm run collect:openrouter`, `npm run collect:gemini`,
-  `npm run collect:groq`) bypasses HTTP auth and works directly.
-- The authenticated username becomes `verified_by` on all mutations; collector identities (`collector:openrouter`, `collector:gemini`) are preserved for automated runs.
+- See [SECURITY.md](SECURITY.md) for the current preview-gate behavior and exact
+  admin-protected surfaces. Keep the preview gate active unless the owner explicitly approves
+  a change.
 - **Never deploy without HTTPS** — Basic Auth sends credentials on every request.

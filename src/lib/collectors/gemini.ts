@@ -135,12 +135,39 @@ export const GEMINI_CATALOG_SNAPSHOT: GeminiModel[] = [
 // Parsing / validation
 // ---------------------------------------------------------------------------
 
-export function parseCatalog(json: any): GeminiModel[] {
-  const models = json?.models;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseCatalogModel(value: unknown): GeminiModel {
+  if (!isRecord(value)) return { name: "" };
+  const methods = value.supportedGenerationMethods;
+  const supportedGenerationMethods: string[] | undefined = Array.isArray(methods)
+    ? (methods as unknown[]).filter((method): method is string => typeof method === "string")
+    : undefined;
+  return {
+    name: typeof value.name === "string" ? value.name : "",
+    displayName: typeof value.displayName === "string" ? value.displayName : undefined,
+    description: typeof value.description === "string" ? value.description : undefined,
+    inputTokenLimit: typeof value.inputTokenLimit === "number" ? value.inputTokenLimit : undefined,
+    outputTokenLimit: typeof value.outputTokenLimit === "number" ? value.outputTokenLimit : undefined,
+    supportedGenerationMethods,
+    version: typeof value.version === "string" ? value.version : undefined,
+    baseModelId: typeof value.baseModelId === "string" ? value.baseModelId : undefined,
+    temperature: typeof value.temperature === "number" ? value.temperature : undefined,
+    topP: typeof value.topP === "number" ? value.topP : undefined,
+    topK: typeof value.topK === "number" ? value.topK : undefined,
+    maxTemperature: typeof value.maxTemperature === "number" ? value.maxTemperature : undefined,
+  };
+}
+
+export function parseCatalog(json: unknown): GeminiModel[] {
+  const models = isRecord(json) ? json.models : undefined;
   if (!Array.isArray(models)) {
     throw new CollectorHttpError("Malformed catalog: missing `models` array");
   }
-  return models as GeminiModel[];
+  const entries: unknown[] = models;
+  return entries.map(parseCatalogModel);
 }
 
 function externalIdOf(name: string): string {
@@ -196,7 +223,7 @@ function deriveModalities(raw: GeminiModel, id: string): {
 // Normalization
 // ---------------------------------------------------------------------------
 
-export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PROVIDER_ID, collectionMode: CollectionMode = "frozen"): NormalizedModel {
+export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PROVIDER_ID, collectionMode: CollectionMode = "frozen"): NormalizedModel<GeminiModel> {
   const externalId = externalIdOf(raw.name);
   const modelId = externalId; // unprefixed — matches seed google model ids
   const availId = `${modelId}__${providerId}`;
@@ -291,7 +318,7 @@ export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PRO
     };
   }
 
-  return { model, availability, isFree, free, raw: raw as any };
+  return { model, availability, isFree, free, raw };
 }
 
 // ---------------------------------------------------------------------------
@@ -303,8 +330,8 @@ export class GeminiCollector {
   readonly displayName = "Google Gemini / AI Studio";
 
   /** Fetch + parse the live catalog. Throws (without side effects) on failure. */
-  async fetchCatalog(opts: FetchOptions = {}): Promise<GeminiModel[]> {
-    const apiKey = (opts as any).apiKey ?? process.env.GEMINI_API_KEY;
+  async fetchCatalog(opts: FetchOptions & { apiKey?: string } = {}): Promise<GeminiModel[]> {
+    const apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY;
     const url = apiKey ? `${GEMINI_MODELS_URL}?key=${encodeURIComponent(apiKey)}` : GEMINI_MODELS_URL;
     const json = await fetchJsonWithRetry(url, opts);
     return parseCatalog(json);

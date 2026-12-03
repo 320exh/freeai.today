@@ -1,5 +1,5 @@
 import type { ModelView, ScoredModel } from "./queries";
-import type { Model, Availability, Provider, HarnessCompat, ChangeHistory, Source, VerificationConfidence, FreshnessTier, CollectionMode } from "./types";
+import type { Provider, Harness, HarnessCompat, ChangeHistory, Source, VerificationConfidence, FreshnessTier, CollectionMode } from "./types";
 
 export function serializeModelView(m: ModelView) {
   return {
@@ -84,7 +84,7 @@ export function serializeProvider(p: Provider) {
   return { ...p };
 }
 
-export function serializeHarness(h: any) {
+export function serializeHarness(h: Harness) {
   return h;
 }
 

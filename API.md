@@ -5,6 +5,18 @@ the same `queries.ts` layer the UI uses, so the API and the pages never disagree
 
 Base URL: `/api`
 
+The machine-readable OpenAPI 3.1 contract is available at
+[`/openapi.yaml`](public/openapi.yaml). It documents the six read-only GET endpoints below;
+admin endpoints are intentionally excluded. The document uses JSON-compatible YAML so the
+contract tests can parse it without adding a validator dependency.
+
+## Access and authentication
+
+The six read-only GET routes below do not require admin credentials after preview access is
+granted. In production, the preview gate remains active, so non-admin `/api/*` requests require
+preview authentication until unlocked. Admin-only routes and server actions use separate
+admin credentials. See [SECURITY.md](SECURITY.md) for the canonical access model.
+
 ## GET /api/models/free
 
 Free models with their available routes. Supports pagination, filtering, and freshness
@@ -20,6 +32,7 @@ Query params:
 - `q` — free-text search
 - `sort` — `context` | `coding` | `recent` | `freshness` | `reliability`
 - `collection_mode` — comma-separated `CollectionMode` values (e.g. `live`, `frozen`, `seed`, or `live,frozen`). Filters to models having at least one availability route with the specified collection mode(s). A model may appear in results for multiple collection modes if it has routes in multiple modes.
+- `expiring` — integer from 1–365. Keeps models with an active free route expiring from today through that many days ahead, ordered by the earliest matching expiry. The response retains each model’s normal route details.
 
 Response:
 ```json
@@ -63,13 +76,18 @@ Free models usable through one harness (coding agent), with `freshness`.
 
 ## GET /api/changes
 
-Recent `change_history` entries (moderation + verification log). `limit` / `offset` supported.
+Paginated categorized `change_history` entries. Query parameters: `limit` (1–500, default
+50), `offset` (non-negative number of matching history rows to skip), `category`, `provider`,
+and `model`. Category, provider, and model predicates are applied before paging. `total`
+reports matching raw history rows; `count` reports categorized entries returned on this page.
+`categoryCounts` reflects all categorized matches for the provider/model filters, independent
+of the selected category. Ordering is newest first, with the change ID as a stable tie-breaker.
 
 ## GET /api/verification-queue  (admin, requires Basic Auth)
 
 The admin verification worklist, sorted by urgency. This endpoint is protected
-by HTTP Basic Auth (same as the `/api/admin/*` collector endpoints); unauthenticated
-requests receive `401`.
+by admin HTTP Basic Auth (same as the `/api/admin/*` collector endpoints); requests without
+valid admin credentials receive `401`.
 Query params: `provider`, `model`, `severity` (`all` | `critical` | `warning` | `info`).
 Each item: `{ availabilityId, modelName, providerName, accessType, status, confidence,
 freshness, dataOrigin, lastVerifiedAt, ageDays, reason, urgency }`.
@@ -82,6 +100,6 @@ freshness, dataOrigin, lastVerifiedAt, ageDays, reason, urgency }`.
 
 ## Mutations
 There is no public JSON write API. Mutations happen through **server actions** in
-`src/lib/actions.ts` (`adminVerifyRoute`, `markVerified`, `addAvailability`, `reportChange`),
-invoked from forms on `/admin` and `/models/[id]`. These are **not authenticated** yet
-(see `CONTRIBUTING.md`).
+`src/lib/actions.ts` (`adminVerifyRoute`, `markVerified`, `addAvailability`, `reportChange`,
+and `adminRunCollector`), invoked from admin forms. Each mutating action requires valid admin
+credentials via `requireAdmin()`. See [SECURITY.md](SECURITY.md).

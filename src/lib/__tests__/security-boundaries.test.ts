@@ -29,6 +29,11 @@ function setAuthHeader(header: string | null) {
   currentAuthHeader = header;
 }
 
+function requiredRow(row: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!row) throw new Error("Expected a change-history row");
+  return row;
+}
+
 describe("Server Action Security Boundaries", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -98,8 +103,7 @@ describe("Server Action Security Boundaries", () => {
         sourceUrl: "https://example.com/source",
       });
 
-      const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id) as any;
-      expect(change).toBeDefined();
+      const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id));
       expect(change.verified_by).toBe("admin");
     });
 
@@ -121,8 +125,7 @@ describe("Server Action Security Boundaries", () => {
         notes: "test report",
       });
 
-      const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId) as any;
-      expect(change).toBeDefined();
+      const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId));
       expect(change.verified_by).toBe("admin");
     });
 
@@ -253,7 +256,7 @@ describe("Server Action Security Boundaries", () => {
         verifiedBy: "spoofed-user", // This should be ignored
       });
 
-      const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id) as any;
+      const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(id));
       expect(change.verified_by).toBe("admin");
     });
 
@@ -275,7 +278,7 @@ describe("Server Action Security Boundaries", () => {
         verifiedBy: "spoofed-user", // This should be ignored
       });
 
-      const change = db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId) as any;
+      const change = requiredRow(db.prepare("SELECT * FROM change_history WHERE entity_id = ? ORDER BY detected_at DESC LIMIT 1").get(entityId));
       expect(change.verified_by).toBe("admin");
     });
   });

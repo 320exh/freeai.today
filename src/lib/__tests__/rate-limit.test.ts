@@ -29,6 +29,19 @@ describe("RateLimiter (sliding window)", () => {
     expect(res.retryAfterSec).toBe(10);
   });
 
+  it("checks whether the limit is reached without consuming a request", () => {
+    const store = createMemoryStore();
+    const clock = { now: () => 1_000_000 };
+    const limiter = new RateLimiter({ max: 2, windowMs: 10_000, maxEntries: 100, sweepIntervalMs: 0 }, store, clock);
+
+    expect(limiter.check("1.2.3.4")).toMatchObject({ limited: false, remaining: 2 });
+    expect(store.size).toBe(0);
+    limiter.limit("1.2.3.4");
+    expect(limiter.check("1.2.3.4")).toMatchObject({ limited: false, remaining: 1 });
+    limiter.limit("1.2.3.4");
+    expect(limiter.check("1.2.3.4")).toMatchObject({ limited: true, remaining: 0 });
+  });
+
   it("returns 429 Retry-After of at least 1 second", () => {
     const store = createMemoryStore();
     const clock = { now: () => 1_009_900 };

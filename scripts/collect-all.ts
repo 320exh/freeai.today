@@ -2,10 +2,12 @@ import {
   runOpenRouterCollector,
   runGeminiCollector,
   runGroqCollector,
+  runSambaNovaCollector,
   formatRunReport,
   type CollectorRunReport,
 } from "../src/lib/collectors/run";
 import { loadEnv } from "../src/lib/collectors/loadEnv";
+import { REGISTERED_COLLECTORS, type RegisteredCollectorId } from "../src/lib/collectors/registry";
 
 export type CollectorFn = () => Promise<CollectorRunReport>;
 
@@ -24,12 +26,14 @@ export interface RunAllOptions {
  */
 export async function runAll(opts: RunAllOptions = {}): Promise<number> {
   const dryRun = !!opts.dryRun;
+  const defaultRunner: Record<RegisteredCollectorId, CollectorFn> = {
+    openrouter: () => runOpenRouterCollector({ dryRun }),
+    google: () => runGeminiCollector({ dryRun }),
+    groq: () => runGroqCollector({ dryRun }),
+    sambanova: () => runSambaNovaCollector({ dryRun }),
+  };
   const runners: CollectorFn[] =
-    opts.runners ?? [
-      () => runOpenRouterCollector({ dryRun }),
-      () => runGeminiCollector({ dryRun }),
-      () => runGroqCollector({ dryRun }),
-    ];
+    opts.runners ?? REGISTERED_COLLECTORS.map(({ id }) => defaultRunner[id]);
 
   let anyFailed = false;
   for (let i = 0; i < runners.length; i++) {

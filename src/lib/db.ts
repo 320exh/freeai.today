@@ -7,6 +7,7 @@ const DB_DIR = path.join(process.cwd(), "data");
 const DB_PATH = process.env.FREEAI_DB_PATH && process.env.FREEAI_DB_PATH.length > 0
   ? process.env.FREEAI_DB_PATH
   : path.join(DB_DIR, "freeai.db");
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS models (
@@ -121,6 +122,8 @@ CREATE TABLE IF NOT EXISTS sources (
   reliability TEXT DEFAULT 'unknown',
   last_checked_at TEXT,
   last_changed_at TEXT,
+  last_check_status TEXT CHECK (last_check_status IS NULL OR last_check_status IN ('reachable','broken','unknown')),
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
   notes TEXT
 );
 
@@ -238,23 +241,29 @@ const MIGRATIONS: { table: string; column: string; ddl: string }[] = [
   { table: "sources", column: "reliability", ddl: "ALTER TABLE sources ADD COLUMN reliability TEXT DEFAULT 'unknown'" },
   { table: "sources", column: "last_checked_at", ddl: "ALTER TABLE sources ADD COLUMN last_checked_at TEXT" },
   { table: "sources", column: "last_changed_at", ddl: "ALTER TABLE sources ADD COLUMN last_changed_at TEXT" },
+  { table: "sources", column: "last_check_status", ddl: "ALTER TABLE sources ADD COLUMN last_check_status TEXT" },
+  { table: "sources", column: "consecutive_failures", ddl: "ALTER TABLE sources ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0" },
   { table: "sources", column: "notes", ddl: "ALTER TABLE sources ADD COLUMN notes TEXT" },
   { table: "change_history", column: "verified_by", ddl: "ALTER TABLE change_history ADD COLUMN verified_by TEXT" },
   { table: "model_harness_compatibility", column: "data_origin", ddl: "ALTER TABLE model_harness_compatibility ADD COLUMN data_origin TEXT DEFAULT 'seed'" },
 ];
 
-type GlobalWithDb = typeof globalThis & { __freeaiDb?: any };
+type GlobalWithDb = typeof globalThis & { __freeaiDb?: DatabaseSync };
 
-function hasColumn(db: any, table: string, column: string): boolean {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
   return cols.some((c) => c.name === column);
 }
 
-function createConnection(): any {
+function createConnection(): DatabaseSync {
   if (DB_PATH !== ":memory:") {
     if (!existsSync(DB_DIR)) mkdirSync(DB_DIR, { recursive: true });
   }
   const db = new DatabaseSync(DB_PATH);
+  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  if (DB_PATH !== ":memory:") {
+    db.exec("PRAGMA journal_mode = WAL");
+  }
   db.exec(SCHEMA);
   for (const m of MIGRATIONS) {
     if (!hasColumn(db, m.table, m.column)) {
@@ -278,7 +287,7 @@ function createConnection(): any {
   return db;
 }
 
-export function getDb(): any {
+export function getDb(): DatabaseSync {
   const g = globalThis as GlobalWithDb;
   if (!g.__freeaiDb) {
     g.__freeaiDb = createConnection();
@@ -301,8 +310,8 @@ export function withTransaction<T>(fn: () => T): T {
 
 export function isSeeded(): boolean {
   const db = getDb();
-  const row = db.prepare("SELECT COUNT(*) AS c FROM models").get() as { c: number };
-  return row.c > 0;
+  const count = db.prepare("SELECT COUNT(*) AS c FROM models").get()?.c;
+  return typeof count === "number" && count > 0;
 }
 
 export function resetDb(): void {

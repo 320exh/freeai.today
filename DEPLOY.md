@@ -7,15 +7,13 @@ exact commands. Architecture decisions are closed — see `docs/HANDOFF.md` §14
 
 ## 1. Prerequisites (Linux host)
 
-- **Node.js**: use **Node ≥ 24** (recommended) — `node:sqlite` is unflagged and stable there.
-  Node 22.13+ / 23.4+ also work (unflagged, still experimental). **Avoid Node 22.5–22.12**,
-  which require starting Node with `--experimental-sqlite` (would have to be threaded through
-  `next start`). The app uses the built-in `node:sqlite`; there are no extra native
-  dependencies.
+- **Node.js**: use **Node ≥ 24**, the minimum declared by `package.json` and `.nvmrc`.
+  `node:sqlite` is unflagged and stable there. The app uses the built-in `node:sqlite`; there
+  are no extra native dependencies.
 
-  > **Production note:** the live deployment currently runs **Node v24.19.0** (the ≥ 24 line, so
-  > `node:sqlite` is unflagged and stable). This satisfies the DEPLOY.md ≥ 24 recommendation. Do
-  > not change the Node version as part of documentation/config work.
+  > **Production note:** the live deployment currently runs **Node v24.19.0**, which satisfies
+  > the declared minimum. Do not change the deployed Node version as part of this repository
+  > change.
 - **npm** (ships with Node). A `package-lock.json` is committed, so `npm ci` is reproducible.
 - A **writable, persistent directory** for the database (default `data/` under the project
   root). Back this volume up — it is the only stateful store.
@@ -37,20 +35,21 @@ The SQLite file and seed data are created automatically on the **first request**
 ## 3. Environment variables
 
 Create `.env.local` in the project root (it is gitignored).
+See [SECURITY.md](SECURITY.md) for the canonical preview-gate and protected-route model.
 
 **REQUIRED**
 - `ADMIN_PASSWORD_HASH` — scrypt hash for the admin user. Generator is in `.env.example`.
-  `/admin` throws if this is missing, so it must be set in production.
+  It must be set in production for admin authentication to work.
 
 **OPTIONAL**
 - `ADMIN_USERNAME` — default `admin`.
-- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, every public page path
-  shows the same construction page with a preview button. The button opens HTTP Basic Auth
+- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, non-admin page paths
+  show the same construction page with a preview button. The button opens HTTP Basic Auth
   (`preview` / this passcode), then returns to the requested page; the root returns to `/dashboard`.
-  Public API endpoints also require this passcode. Admin routes retain their existing separate
-  authentication. Set it in production `.env.local`. Remove the temporary gate from
-  `src/middleware.ts` and this variable when the site is ready to be public again. In production,
-  a missing passcode fails closed rather than exposing the preview.
+  Non-admin `/api/*` routes also require preview access. Admin routes use their separate admin
+  credentials and do not require the preview passcode. Set it in production `.env.local`; do not
+  remove or change the gate without explicit owner approval. In production, a missing passcode
+  fails closed rather than exposing the preview.
 - `SITE_URL` — public base URL for `sitemap.xml` / `robots.txt` (default
   `https://example.com`). In production this is set to `https://freeai.today`.
   The canonical hostname is the apex `freeai.today`; both `www.freeai.today` and
@@ -60,6 +59,33 @@ Create `.env.local` in the project root (it is gitignored).
 - `FREEAI_DB_PATH` — absolute path to the SQLite file (default `<cwd>/data/freeai.db`). Keep
   the default unless you redirect the whole `data/` volume; the scheduler lock file lives
   next to it.
+
+The application enables SQLite WAL mode with a 5-second busy timeout on each connection.
+While the database is open, SQLite may create `-wal` and `-shm` files beside the main
+database; keep the containing directory writable and persistent. Do not copy or remove only
+the main database file while the web server or collector is connected. A live backup must
+use SQLite's online backup mechanism rather than a filesystem copy. WAL is intended for
+these same-host processes on a local filesystem, not a network filesystem.
+
+## 2.1 Local SQLite backup and restore tools
+
+`npm run db:backup` creates a consistent SQLite backup under `data/backups/`; pass
+`-- --output <file>` to choose another path. `npm run db:restore -- <backup-file>` validates
+the backup's integrity and required schema before restoring it. Restore refuses to replace an
+existing database unless `--force` is supplied. Stop the web server and collector before
+restoring, and verify the restored file with `PRAGMA integrity_check`.
+
+Backups contain the full database, including admin usernames recorded in verification
+history. Keep them private. These commands do not configure off-host storage, retention, or
+scheduling. Production backup storage and running a restore on the production host require
+separate owner approval.
+
+For a restore drill, use disposable database and backup paths: create a backup of a disposable
+seeded database, set `FREEAI_DB_PATH` to a different temporary target, restore without
+`--force`, and check the restored database's integrity and representative row counts. Do not
+perform the drill against the production database. The automated drill is
+`npm test -- src/lib/__tests__/db-tools.test.ts`; it seeds only a temporary database, exercises
+backup during an open write transaction, and checks integrity and row counts after restore.
 
 > `OPENROUTER_API_KEY` is listed in `.env.example` but is **not** read by the code
 > (OpenRouter is fetched from its public API). It can be omitted.
@@ -89,6 +115,34 @@ flock -n data/.collect.lock npm run collect:all
 `collect:all` resolves the DB via the same cwd/`data` (or `FREEAI_DB_PATH`), so run it from
 the project root with the same env as the web server.
 
+`npm run collect:health` is a read-only check for all registered collectors. It exits
+non-zero if a collector has no successful run, its last success is at least six hours old,
+or its last three non-dry runs all failed. It reports each collector and the age of its last
+successful data; the deployment smoke test and admin badges use the same check. This command
+is not scheduled automatically. Connecting it to a host monitor or notifier requires separate
+owner approval.
+
+The public data banner shows the age of each collector's latest fully successful, non-dry-run
+`finished_at`. It switches to a warning tone at six hours; partial, failed, and dry-run results
+do not reset the displayed freshness. The page exposes only provider names and relative ages,
+not collector error messages or run summaries.
+
+### Manual source-link checks
+
+`npm run check:sources` checks stored source URLs sequentially, with a one-second delay between
+HTTP requests and a ten-second request timeout. It uses `HEAD`, falling back to a ranged `GET`
+when `HEAD` is unsupported. The checker permits only credential-free HTTP(S) URLs, rejects
+private/reserved IPs, pins each request to a validated public DNS result, and revalidates
+redirects. It sends no authentication headers; console output omits URL paths and query strings.
+
+`npm run check:sources -- --dry-run` still makes the rate-limited network requests, but does
+not record check outcomes. A normal run updates each source's check time and outcome through the
+source-check sink. HTTP 404/410 and definitive DNS-not-found results count as broken; a
+`broken_source` warning appears in the admin data-quality list after two consecutive broken
+checks. HTTP 403/429 and other uncertain outcomes are recorded as unknown and do not create
+that warning. This command is not installed in the scheduler; production scheduling or
+notifier integration requires separate owner approval.
+
 > **Provision the persistent data directory before the scheduler runs.** The lock file is
 > `data/.collect.lock`, and `flock` opens it **before** the collector initializes the database
 > (which would otherwise create `data/`). On a completely fresh host the collector timer could
@@ -101,19 +155,25 @@ the project root with the same env as the web server.
 >
 > The systemd unit below also guards against this with an `ExecStartPre` `mkdir -p`.
 
-## 6. Known limitation — cross-process route cache
+## 6. Cross-process route cache
 
 `buildFreeAccessRoutes()` caches results in an in-memory module singleton **inside the running
-`next start` process**. Server actions invalidate it in-process, but the scheduled collector
-runs in a **separate process** (`tsx`), so after `collect:all` the web server's cache is stale
-until it is invalidated. Pragmatic ops fix (no code change): restart the web service after each
-collection, e.g. in the same timer unit:
+`next start` process**. Before using that cache, it reads SQLite's lightweight
+`PRAGMA data_version` on the same connection. A commit from another connection (including the
+separate `tsx` collector process) invalidates the cached routes on the next request; in-process
+mutations still invalidate it explicitly. The cache check performs one `data_version` query per
+call, and a web-service restart is no longer required just to refresh routes after collection.
+
+The success-only restart in the reference collector unit below is now optional for cache
+freshness and remains as a conservative example. Do not remove a restart from a deployed host
+unit without owner approval.
 
 ```bash
 flock -n data/.collect.lock npm run collect:all && systemctl restart freeai
 ```
 
-Keep to a **single `next start` instance** — the cache is per-process.
+Each `next start` instance keeps its own process-local cache and independently observes commits
+to the shared database.
 
 ## 7. Minimal systemd sketch (reference, not committed)
 
@@ -143,22 +203,23 @@ User=ubuntu
 # Ensure the persistent data directory exists BEFORE flock opens the lock file,
 # so a fresh-host timer tick can never fail on a missing data/ dir.
 ExecStartPre=/usr/bin/mkdir -p /opt/freeai/data
-# Overlap protection via flock. Collect, then refresh the web server's route cache
-# by restarting it ONLY when collection succeeded (best-effort restart).
+# Overlap protection via flock. The restart is retained here as a conservative reference;
+# the route cache now detects collector commits and does not require it for freshness.
 ExecStart=/usr/bin/flock -n /opt/freeai/data/.collect.lock /bin/bash -c 'cd /opt/freeai && /usr/bin/npm run collect:all; rc=$?; if [ $rc -eq 0 ]; then /usr/bin/sudo /usr/bin/systemctl restart freeai || true; fi; exit $rc'
 ```
 
-**Restart semantics (matches the route-cache boundary in §6):** the `ExecStart` runs
+**Reference restart semantics:** the `ExecStart` runs
 `collect:all` under a `flock`, captures its exit code, and restarts `freeai` **only if** the
 collect exited **0** (the restart is best-effort — `|| true` — so a restart failure never masks a
-successful collect). So:
+successful collect). This is no longer needed for route-cache freshness, but remains in this
+reference unit; changing the deployed unit requires owner approval. So:
 - a **successful/partial** collect (exit 0) → `freeai` is restarted, clearing the stale
-  in-memory route cache;
+  process memory, although the route cache now refreshes on the next request without this;
 - a **failed** collect (non-zero) or a **locked-out** `flock -n` (non-zero) → the unit is
   marked failed and **`freeai` is NOT restarted**.
 
-This gives the exact documented behavior: refresh the web cache on success, do not churn it
-on failure. The timer just needs the service name; a `.timer` unit like:
+This preserves the existing success-only restart behavior. Restarting is no longer required
+solely to refresh routes; the timer just needs the service name. A `.timer` unit can look like:
 
 ```ini
 [Unit]
@@ -185,10 +246,11 @@ SMOKE_ADMIN_PASSWORD='<admin password>' npm run smoke:deploy -- --base-url https
 ```
 
 It reports PASS/FAIL/SKIP for: required/optional env config, public endpoint availability,
-DB readability, unauthenticated admin rejection (401), admin auth with valid/invalid
-credentials (when `SMOKE_ADMIN_PASSWORD` is set), the `collect:all` exit-code contract
-(`--collector`), systemd unit/timer structure and activity (`--unit freeai`), and DB
-persistence across a web restart (`--restart`). Non-destructive by default.
+database health and collector freshness, `/admin` withholding its admin UI without valid
+credentials (the no-index construction screen while the preview page is locked), admin auth
+with valid/invalid credentials (when `SMOKE_ADMIN_PASSWORD` is set), the `collect:all`
+exit-code contract (`--collector`), systemd unit/timer structure and activity (`--unit freeai`),
+and DB persistence across a web restart (`--restart`). Non-destructive by default.
 
 ## 9. Production deployment (verified baseline)
 
@@ -321,15 +383,21 @@ documentation/config work.
    `freeai.today`, while Google DNS (`8.8.8.8`) resolves it correctly to `161.153.82.168`. This
    is a **local resolver issue, not a production DNS failure** — authoritative/public DNS is
    working. Do not change production DNS or Cloudflare to "fix" the local resolver.
-5. **Admin auth hardening (from the 2026-08-22 security audit, see §13).** Failed Basic Auth
-   attempts on `/admin`, `/admin/*`, `/api/admin/*`, and `/api/verification-queue` are currently
-   **unlimited and unlogged** (middleware deliberately does not rate-limit admin paths; the
-   endpoint handlers perform no throttling). Add rate limiting / lockout for these surfaces as a
-   separate change.
+5. **Admin auth hardening (from the 2026-08-22 security audit, see §13). RESOLVED in code.**
+   A separate in-memory limiter allows 10 failed attempts per trusted client IP per 15 minutes
+   across `/admin`, `/admin/*`, `/api/admin/*`, and `/api/verification-queue`; subsequent attempts
+   receive 429 with `Retry-After`. Missing credentials on protected API routes are counted too.
+   Structured failure logs include IP, path, and timestamp, never submitted credentials. Valid
+   admin authentication does not consume the budget. The temporary preview gate and its
+   `Sec-Fetch-Mode` challenge suppression remain unchanged. This limiter is process-local, like
+   the public API limiter; no deployment or production configuration was changed here.
 6. **Caddy access logging (from the 2026-08-22 audit).** Caddy currently keeps no access logs
-   (`/var/log/caddy` is empty; no `log` directive in the Caddyfile), so there is no request-level
-   forensic trail — during the 2026-08-22 review, Cloudflare zone analytics were the only source
-   of request telemetry. Enable access logging (journald is sufficient) as a separate change.
+   (`/var/log/caddy` is empty; no `log` directive in the Caddyfile). The application now emits
+   structured, request-ID-correlated records for API handlers and API responses it rejects;
+   those do not cover static traffic or provide reverse-proxy connection details. Once this code
+   is deployed, the `x-request-id` response header can correlate an API failure with `freeai`
+   service logs. Enabling Caddy access logging (journald is sufficient) remains a separate
+   infrastructure change.
 7. **Optional credential hygiene (deferred by owner decision).** Rotate `ADMIN_PASSWORD_HASH`
    and/or rename the `Basic realm="FreeAI.today Admin"` challenge. The 2026-08-22 audit found no
    evidence of compromise, so the owner explicitly declined rotation during remediation.
@@ -417,8 +485,8 @@ Documentation-only or CI-infrastructure commits (e.g. `DEPLOY.md`, `.github/`) d
   the full unit definitions.
 - **`flock` overlap protection** — `flock -n /opt/freeai/data/.collect.lock` so two
   ticks can never run concurrently.
-- After a **successful** collect (exit 0), the unit's `ExecStartPost` runs
-  `systemctl restart freeai`, clearing the web process's in-memory route cache (§6).
+- After a **successful** collect (exit 0), the current unit's `ExecStartPost` runs
+  `systemctl restart freeai`. The cache also refreshes on the next request without this restart.
   A failed or locked-out run does **not** restart the web service.
 - **Inspect status / logs:**
   ```bash
@@ -431,10 +499,13 @@ Documentation-only or CI-infrastructure commits (e.g. `DEPLOY.md`, `.github/`) d
 
 `scripts/deploy-smoke.ts` (run via `npm run smoke:deploy`) is a safe, read-only
 verification of a deployed instance. It checks env config, public-endpoint HTTP
-status (`/`, `/api/models/free`, `/models`, `/api/providers`), `/admin` → 401,
-DB readability, **live-provider coverage** (`/api/models/free` must include
-`openrouter`, `google`, and `groq`), and systemd unit/timer structure. It never
-prints secrets and is non-destructive by default.
+status (`/`, `/api/models/free`, `/models`, `/api/providers`), `/api/health`,
+that unauthenticated `/admin` does not return the admin UI, DB readability, **live-provider coverage** (`/api/models/free`
+must include `openrouter`, `google`, and `groq`), and systemd unit/timer
+structure. It also checks registered collector freshness and recent failures with
+the same read-only logic as `npm run collect:health`. The health-endpoint check is
+skipped when the preview gate returns 401. It never prints secrets and is
+non-destructive by default.
 
 Run it from the server (local-origin, behind Caddy) with the app's env loaded:
 

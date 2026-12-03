@@ -10,6 +10,7 @@ import {
   GEMINI_SOURCE_PRICING_ID,
   GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_BILLING_ID,
+  parseCatalog,
   type GeminiModel,
 } from "../collectors/gemini";
 import type { FetchLike } from "../collectors/openrouter";
@@ -49,7 +50,8 @@ function throwingFetch(err: Error): FetchLike {
 
 function abortingFetch(): FetchLike {
   return (_url: string, init?: unknown) => {
-    const signal = (init as any)?.signal as AbortSignal | undefined;
+    const signal = init !== null && typeof init === "object" && "signal" in init &&
+      init.signal instanceof AbortSignal ? init.signal : undefined;
     return new Promise((_resolve, reject) => {
       if (signal?.aborted) {
         reject(new Error("aborted"));
@@ -60,9 +62,45 @@ function abortingFetch(): FetchLike {
   };
 }
 
+function requiredRow(row: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!row) throw new Error("Expected a database row");
+  return row;
+}
+
+function countValue(row: Record<string, unknown> | undefined): number {
+  const value = row?.c;
+  return typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : 0;
+}
+
 // ---------------------------------------------------------------------------
 // normalizeModel unit tests
 // ---------------------------------------------------------------------------
+
+describe("Gemini catalog parser", () => {
+  it("narrows unknown catalog fields and ignores values with the wrong type", () => {
+    expect(parseCatalog({
+      models: [{
+        name: "models/gemini-2.5-flash",
+        displayName: 42,
+        inputTokenLimit: "1000",
+        supportedGenerationMethods: ["generateContent", null],
+      }],
+    })).toEqual([{
+      name: "models/gemini-2.5-flash",
+      displayName: undefined,
+      description: undefined,
+      inputTokenLimit: undefined,
+      outputTokenLimit: undefined,
+      supportedGenerationMethods: ["generateContent"],
+      version: undefined,
+      baseModelId: undefined,
+      temperature: undefined,
+      topP: undefined,
+      topK: undefined,
+      maxTemperature: undefined,
+    }]);
+  });
+});
 
 describe("Gemini normalizeModel", () => {
   it("classifies a free-tier model with direct_api access, $0 pricing, no card", () => {
@@ -156,7 +194,7 @@ describe("Gemini runGeminiCollector", () => {
     expect(report.warnings.some((w) => /snapshot/i.test(w))).toBe(true);
     expect(report.freeRoutesAdded).toBe(report.freeModels);
 
-    const rows = getDb().prepare("SELECT * FROM availability WHERE provider_id = ? AND is_active = 1").all(GEMINI_PROVIDER_ID) as any[];
+    const rows = getDb().prepare("SELECT * FROM availability WHERE provider_id = ? AND is_active = 1").all(GEMINI_PROVIDER_ID);
     expect(rows.length).toBe(report.freeModels);
     expect(rows.every((r) => r.access_type === "direct_api")).toBe(true);
   });
@@ -174,13 +212,14 @@ describe("Gemini runGeminiCollector", () => {
     await runGeminiCollector({});
     const routes = getDb()
       .prepare("SELECT id FROM availability WHERE provider_id = ? AND is_active = 1")
-      .all(GEMINI_PROVIDER_ID) as any[];
+      .all(GEMINI_PROVIDER_ID);
     expect(routes.length).toBeGreaterThan(0);
     const expectedSources = [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
-    for (const r of routes) {
+    for (const row of routes) {
+      if (typeof row.id !== "string") continue;
       const linked = getDb()
         .prepare("SELECT source_id FROM availability_sources WHERE availability_id = ?")
-        .all(r.id) as any[];
+        .all(row.id);
       const ids = linked.map((x) => x.source_id);
       for (const sid of expectedSources) expect(ids).toContain(sid);
     }
@@ -194,8 +233,8 @@ describe("Gemini runGeminiCollector", () => {
     expect(r2.modelsChanged).toBe(0);
     expect(r2.freeRoutesRemoved).toBe(0);
     // The collector_runs table should have two runs.
-    const runs = getDb().prepare("SELECT COUNT(*) AS c FROM collector_runs WHERE collector = ?").get(GEMINI_PROVIDER_ID) as any;
-    expect(runs.c).toBe(2);
+    const runs = getDb().prepare("SELECT COUNT(*) AS c FROM collector_runs WHERE collector = ?").get(GEMINI_PROVIDER_ID);
+    expect(countValue(runs)).toBe(2);
     expect(r1.status).toBe("success");
   });
 
@@ -212,7 +251,7 @@ describe("Gemini runGeminiCollector", () => {
     // Run again with an empty catalog (model gone).
     const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([]) });
     expect(r2.removedFreeRoutes).toContain("gemini-2.5-flash__google");
-    const row = getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?").get("gemini-2.5-flash__google") as any;
+    const row = requiredRow(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?").get("gemini-2.5-flash__google"));
     expect(row.is_active).toBe(0);
     expect(row.status).toBe("unavailable");
   });
@@ -225,9 +264,9 @@ describe("Gemini runGeminiCollector", () => {
     try {
       const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
       expect(r2.removedFreeRoutes).toContain("gemini-2.5-flash__google");
-      const chg = getDb()
+      const chg = requiredRow(getDb()
         .prepare("SELECT * FROM change_history WHERE entity_id = ? AND field_changed = 'removed' ORDER BY detected_at DESC LIMIT 1")
-        .get("gemini-2.5-flash__google") as any;
+        .get("gemini-2.5-flash__google"));
       expect(chg.notes).toMatch(/no longer free|paid/i);
     } finally {
       GEMINI_FREE_TIER["gemini-2.5-flash"] = prev;
@@ -241,7 +280,7 @@ describe("Gemini runGeminiCollector", () => {
     try {
       const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
       expect(r2.changedFreeRoutes.some((c) => c.id === "gemini-2.5-flash__google")).toBe(true);
-      const row = getDb().prepare("SELECT rate_limit_tpm FROM availability WHERE id = ?").get("gemini-2.5-flash__google") as any;
+      const row = requiredRow(getDb().prepare("SELECT rate_limit_tpm FROM availability WHERE id = ?").get("gemini-2.5-flash__google"));
       expect(row.rate_limit_tpm).toBe(12345);
     } finally {
       GEMINI_FREE_TIER["gemini-2.5-flash"] = prev;
@@ -249,13 +288,13 @@ describe("Gemini runGeminiCollector", () => {
   });
 
   it("is failure-safe: a network error records a failed run and touches no rows", async () => {
-    const before = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID) as any;
+    const before = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID);
     const report = await runGeminiCollector({ apiKey: "k", fetchImpl: throwingFetch(new Error("boom")) });
     expect(report.status).toBe("failed");
     expect(report.errorMessage).toMatch(/boom/);
-    const after = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID) as any;
-    expect(after.c).toBe(before.c);
-    const runs = getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID) as any;
+    const after = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID);
+    expect(countValue(after)).toBe(countValue(before));
+    const runs = requiredRow(getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID));
     expect(runs.status).toBe("failed");
   });
 
@@ -264,12 +303,12 @@ describe("Gemini runGeminiCollector", () => {
     // timeout firing controller.abort() can reject it. This proves the
     // timeout wiring reaches the Gemini call site and that a hung provider
     // connection fails safely instead of hanging or writing partial data.
-    const before = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID) as { c: number };
+    const before = countValue(getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID));
     const report = await runGeminiCollector({ apiKey: "k", fetchImpl: abortingFetch(), timeoutMs: 30, maxRetries: 0 });
     expect(report.status).toBe("failed");
-    const after = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID) as { c: number };
-    expect(after.c).toBe(before.c);
-    const runs = getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID) as { status: string };
+    const after = countValue(getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID));
+    expect(after).toBe(before);
+    const runs = requiredRow(getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID));
     expect(runs.status).toBe("failed");
   });
 
@@ -281,11 +320,11 @@ describe("Gemini runGeminiCollector", () => {
       )
       .run("run-seed", GEMINI_PROVIDER_ID, "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z", "success", 50, 10);
     await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
-    const runs = getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID) as any;
+    const runs = requiredRow(getDb().prepare("SELECT status FROM collector_runs WHERE collector = ? ORDER BY started_at DESC LIMIT 1").get(GEMINI_PROVIDER_ID));
     expect(runs.status).toBe("failed");
     // No availability rows should have been written by the refused run.
-    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE data_origin = 'live_collector' AND provider_id = ?").get(GEMINI_PROVIDER_ID) as any;
-    expect(rows.c).toBe(0);
+    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE data_origin = 'live_collector' AND provider_id = ?").get(GEMINI_PROVIDER_ID);
+    expect(countValue(rows)).toBe(0);
   });
 
   it("treats an empty catalog as a removal sweep (not an error)", async () => {
@@ -305,8 +344,8 @@ describe("Gemini runGeminiCollector", () => {
   it("dry run does not write rows", async () => {
     const report = await runGeminiCollector({ dryRun: true });
     expect(report.dryRun).toBe(true);
-    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ? AND data_origin = 'live_collector'").get(GEMINI_PROVIDER_ID) as any;
-    expect(rows.c).toBe(0);
+    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ? AND data_origin = 'live_collector'").get(GEMINI_PROVIDER_ID);
+    expect(countValue(rows)).toBe(0);
     expect(report.newFreeRoutes.length).toBeGreaterThan(0);
   });
 });

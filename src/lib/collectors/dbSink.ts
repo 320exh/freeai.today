@@ -26,6 +26,15 @@ import {
   GROQ_SOURCE_RATELIMITS_ID,
   GROQ_SOURCE_RATELIMITS_URL,
 } from "./groq";
+import {
+  SAMBANOVA_PROVIDER_ID,
+  SAMBANOVA_MODELS_API_URL,
+  SAMBANOVA_MODELS_DOC_URL,
+  SAMBANOVA_RATE_LIMITS_URL,
+  SAMBANOVA_SOURCE_API_ID,
+  SAMBANOVA_SOURCE_MODELS_ID,
+  SAMBANOVA_SOURCE_RATELIMITS_ID,
+} from "./sambanova";
 import type { CollectorSink, NormalizedAvailability, CollectorResult } from "./types";
 import type { VerificationConfidence, CollectionMode } from "../types";
 import { invalidateRouteCache } from "../intelligence";
@@ -37,6 +46,14 @@ function j(v: unknown): string | null {
 }
 function bool(v: boolean | null | undefined): number {
   return v ? 1 : 0;
+}
+
+function rowText(value: unknown): string {
+  return typeof value === "string" ? value : value == null ? "" : String(value);
+}
+
+function rowNullableText(value: unknown): string | null {
+  return value == null ? null : rowText(value);
 }
 
 // Confidence ordering for provenance preservation (Decision 3, §14c): a collector
@@ -252,13 +269,72 @@ export class DbCollectorSink implements CollectorSink {
     return [GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_RATELIMITS_ID];
   }
 
+  ensureSambaNovaProvider(): void {
+    const db = getDb();
+    db.prepare(
+      `INSERT OR IGNORE INTO providers
+        (id, name, category, website_url, api_docs_url, pricing_url, has_free_tier,
+         requires_payment_method, requires_signup, status, terms_restrictions, data_origin,
+         verification_confidence, last_verified_at)
+       VALUES (?, 'SambaNova Cloud', 'direct_api', 'https://sambanova.ai',
+        'https://docs.sambanova.ai/docs/en/get-started/quickstart.md',
+        ?, 1, 0, 1, 'limited',
+        'Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
+        'live_collector', 'likely', ?)`
+    ).run(SAMBANOVA_PROVIDER_ID, SAMBANOVA_RATE_LIMITS_URL, this.today);
+    db.prepare(
+      `UPDATE providers SET name='SambaNova Cloud', category='direct_api', website_url='https://sambanova.ai',
+        api_docs_url='https://docs.sambanova.ai/docs/en/get-started/quickstart.md', pricing_url=?,
+        has_free_tier=1, requires_payment_method=0, requires_signup=1, status='limited',
+        terms_restrictions='Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
+        data_origin='live_collector', verification_confidence='likely', last_verified_at=?
+       WHERE id=?`
+    ).run(SAMBANOVA_RATE_LIMITS_URL, this.today, SAMBANOVA_PROVIDER_ID);
+  }
+
+  ensureSambaNovaSources(): [string, string, string] {
+    const db = getDb();
+    const ensure = (id: string, url: string, title: string, notes: string) => {
+      db.prepare(
+        `INSERT INTO sources
+          (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
+         VALUES (?, ?, ?, 'official_docs', ?, 1, 'verified', ?, ?, ?)
+         ON CONFLICT(url) DO UPDATE SET last_checked_at=excluded.last_checked_at,
+           date_last_checked=excluded.date_last_checked`
+      ).run(id, url, title, SAMBANOVA_PROVIDER_ID, this.today, this.today, notes);
+    };
+    ensure(
+      SAMBANOVA_SOURCE_MODELS_ID,
+      SAMBANOVA_MODELS_DOC_URL,
+      "SambaNova Cloud — Models",
+      "Official SambaCloud model inventory and supported modalities.",
+    );
+    ensure(
+      SAMBANOVA_SOURCE_API_ID,
+      SAMBANOVA_MODELS_API_URL,
+      "SambaNova Cloud — Models API",
+      "Authenticated GET /v1/models used for current account-scoped catalog discovery; schema documented in SambaNova's official OpenAPI specification.",
+    );
+    ensure(
+      SAMBANOVA_SOURCE_RATELIMITS_ID,
+      SAMBANOVA_RATE_LIMITS_URL,
+      "SambaNova Cloud — Free Tier rate limits",
+      "Authoritative Free Tier membership and per-model RPM, RPD, and TPD.",
+    );
+    return [
+      SAMBANOVA_SOURCE_MODELS_ID,
+      SAMBANOVA_SOURCE_API_ID,
+      SAMBANOVA_SOURCE_RATELIMITS_ID,
+    ];
+  }
+
   upsertModelRow(
     m: NormalizedModelRow,
     opts?: { sourceUrl?: string; sourceNotes?: string }
   ): { added: boolean; changed: boolean; changedFields: string[] } {
     return withTransaction(() => {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id) as any;
+    const existing = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
     if (!existing) {
       const cols = [
         "id", "name", "provider_id", "family", "version", "release_date", "context_window", "max_output_tokens",
@@ -277,18 +353,18 @@ export class DbCollectorSink implements CollectorSink {
     }
 
     const changes: string[] = [];
-    const modelProp = (field: string): string => {
-      const map: Record<string, string> = {
-        context_window: "contextWindow",
-        input_modalities: "inputModalities",
-        output_modalities: "outputModalities",
-        vision_support: "visionSupport",
-        tool_calling: "toolCalling",
-        structured_output: "structuredOutput",
-        reasoning_support: "reasoningSupport",
-        official_page_url: "officialPageUrl",
-      };
-      return map[field] ?? field;
+    const modelPropertyByField: Record<string, keyof NormalizedModelRow> = {
+      context_window: "contextWindow",
+      max_output_tokens: "maxOutputTokens",
+      name: "name",
+      input_modalities: "inputModalities",
+      output_modalities: "outputModalities",
+      vision_support: "visionSupport",
+      tool_calling: "toolCalling",
+      structured_output: "structuredOutput",
+      reasoning_support: "reasoningSupport",
+      description: "description",
+      official_page_url: "officialPageUrl",
     };
     const cmp = (field: string, a: unknown, b: unknown) => {
       const av = a == null ? null : String(a);
@@ -296,6 +372,7 @@ export class DbCollectorSink implements CollectorSink {
       if (av !== bv) changes.push(field);
     };
     cmp("context_window", existing.context_window, m.contextWindow);
+    cmp("max_output_tokens", existing.max_output_tokens, m.maxOutputTokens);
     cmp("name", existing.name, m.name);
     cmp("input_modalities", existing.input_modalities, j(m.inputModalities));
     cmp("output_modalities", existing.output_modalities, j(m.outputModalities));
@@ -327,8 +404,8 @@ export class DbCollectorSink implements CollectorSink {
         entityType: "model",
         entityId: m.id,
         fieldChanged: field,
-        oldValue: String((existing as any)[field] ?? ""),
-        newValue: String((m as any)[modelProp(field)] ?? ""),
+        oldValue: String(existing[field] ?? ""),
+        newValue: String(m[modelPropertyByField[field]] ?? ""),
         changeSource: "automated",
         sourceUrl: opts?.sourceUrl ?? OPENROUTER_SOURCE_URL,
         notes: opts?.sourceNotes ?? "Changed in OpenRouter catalog during live collection.",
@@ -346,19 +423,23 @@ export class DbCollectorSink implements CollectorSink {
   } {
     return withTransaction(() => {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id) as any;
+    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id);
 
     // Provenance preservation (Decision 3, §14c): never downgrade an existing
     // human-attested (`production`) row, and never lower its confidence.
     const isProduction = !!existing && existing.data_origin === "production";
     const effDataOrigin = isProduction ? "production" : "live_collector";
-    const effMethod = isProduction ? (existing.verification_method ?? "manual") : "collector";
+    const effMethod = isProduction ? (rowNullableText(existing.verification_method) ?? "manual") : "collector";
     const effConfidence: VerificationConfidence = existing
-      ? (maxConfidence(existing.verification_confidence, a.confidence) as VerificationConfidence)
+      ? (maxConfidence(rowText(existing.verification_confidence), a.confidence) as VerificationConfidence)
       : a.confidence;
     // Collection mode: for new rows, use the collector's mode; for existing production rows, preserve mode.
+    const existingCollectionMode =
+      (existing?.collection_mode as CollectionMode | null) ?? "live";
     const effCollectionMode = existing
-      ? (existing.collection_mode as CollectionMode | null) ?? (isProduction ? "live" : "live")
+      ? isProduction
+        ? existingCollectionMode
+        : a.collectionMode ?? existingCollectionMode
       : a.collectionMode ?? "live";
 
     if (!existing) {
@@ -370,7 +451,8 @@ export class DbCollectorSink implements CollectorSink {
         "verification_method", "verification_confidence", "verification_notes", "data_origin", "collection_mode", "expires_at", "verified_by",
       ];
       const params = [
-        a.id, a.modelId, a.providerId, null, a.accessType, null, null, null,
+        a.id, a.modelId, a.providerId, null, a.accessType,
+        a.freeQuotaValue ?? null, a.freeQuotaUnit ?? null, a.freeQuotaPeriod ?? null,
         a.rateLimitRpm ?? null, a.rateLimitTpm ?? null, a.dailyLimit ?? null, a.monthlyLimit ?? null,
         a.inputPricePerMillion, a.outputPricePerMillion, "USD", bool(a.requiresApiKey), bool(a.requiresPaymentMethod),
         bool(a.paymentRequirementKnown ?? false), bool(a.requiresSignup), null, a.apiFormat, null, a.status, 1, a.sourceUrl, a.sourceTitle, "official_docs",
@@ -409,6 +491,10 @@ export class DbCollectorSink implements CollectorSink {
     };
     cmp("status", existing.status, a.status);
     cmp("access_type", existing.access_type, a.accessType);
+    cmp("free_quota_value", existing.free_quota_value, a.freeQuotaValue ?? null);
+    cmp("free_quota_unit", existing.free_quota_unit, a.freeQuotaUnit ?? null);
+    cmp("free_quota_period", existing.free_quota_period, a.freeQuotaPeriod ?? null);
+    cmp("collection_mode", existing.collection_mode, effCollectionMode);
     cmp("verification_confidence", existing.verification_confidence, effConfidence);
     cmp("requires_payment_method", existing.requires_payment_method, bool(a.requiresPaymentMethod));
     cmp("payment_requirement_known", existing.payment_requirement_known, bool(a.paymentRequirementKnown ?? false));
@@ -436,14 +522,16 @@ export class DbCollectorSink implements CollectorSink {
     }
 
     db.prepare(
-      `UPDATE availability SET status=?, access_type=?, verification_confidence=?, requires_payment_method=?, payment_requirement_known=?,
+      `UPDATE availability SET status=?, access_type=?, free_quota_value=?, free_quota_unit=?, free_quota_period=?,
+        verification_confidence=?, requires_payment_method=?, payment_requirement_known=?,
         input_price_per_million=?, output_price_per_million=?, rate_limit_rpm=?, rate_limit_tpm=?, daily_limit=?, monthly_limit=?,
         source_url=?, source_title=?, source_type=?,
         expires_at=?, is_active=1, last_verified_at=?, verification_method=?,
         data_origin=?, collection_mode=?, verification_notes=?
        WHERE id=?`
     ).run(
-      a.status, a.accessType, effConfidence, bool(a.requiresPaymentMethod), bool(a.paymentRequirementKnown ?? false), a.inputPricePerMillion,
+      a.status, a.accessType, a.freeQuotaValue ?? null, a.freeQuotaUnit ?? null, a.freeQuotaPeriod ?? null,
+      effConfidence, bool(a.requiresPaymentMethod), bool(a.paymentRequirementKnown ?? false), a.inputPricePerMillion,
       a.outputPricePerMillion, a.rateLimitRpm ?? null, a.rateLimitTpm ?? null, a.dailyLimit ?? null, a.monthlyLimit ?? null,
       a.sourceUrl, a.sourceTitle, a.sourceType, a.expiresAt ?? null, this.today, effMethod, effDataOrigin,
       effCollectionMode, wantNotes, a.id
@@ -484,8 +572,8 @@ export class DbCollectorSink implements CollectorSink {
         modelId: a.modelId,
         providerId: a.providerId,
         verifiedBy: `collector:${a.providerId}`,
-        previousConf: existing.verification_confidence,
-        previousStatus: existing.status,
+        previousConf: rowNullableText(existing.verification_confidence),
+        previousStatus: rowNullableText(existing.status),
         newConf: effConfidence,
         newStatus: a.status,
         notes: reactivated ? "Re-activated by live collector." : "Updated by live collector.",
@@ -499,19 +587,23 @@ export class DbCollectorSink implements CollectorSink {
   markRemoved(availabilityId: string, reason?: string, sourceUrl?: string): boolean {
     return withTransaction(() => {
     const db = getDb();
-    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId) as any;
+    const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
     if (!existing || existing.is_active !== 1) return false;
     const defaultReason = existing.provider_id === GEMINI_PROVIDER_ID
       ? "Model no longer present in the Gemini live catalog."
-      : "Model no longer present in the OpenRouter live catalog.";
+      : existing.provider_id === SAMBANOVA_PROVIDER_ID
+        ? "Model no longer present in the SambaNova live catalog."
+        : "Model no longer present in the OpenRouter live catalog.";
     const note = reason ?? defaultReason;
     const defaultCatalog = existing.provider_id === GEMINI_PROVIDER_ID
       ? "Google catalog"
-      : "OpenRouter catalog";
+      : existing.provider_id === SAMBANOVA_PROVIDER_ID
+        ? "SambaNova catalog"
+        : "OpenRouter catalog";
     // Provenance preservation (Decision 3, §14c): a human-verified (`production`)
     // route is still deactivated, but its attestation labels are kept.
     const isProduction = existing.data_origin === "production";
-    const method = isProduction ? (existing.verification_method ?? "manual") : "collector";
+    const method = isProduction ? (rowNullableText(existing.verification_method) ?? "manual") : "collector";
     const origin = isProduction ? "production" : "live_collector";
     db.prepare(
       `UPDATE availability SET is_active=0, status='unavailable', last_verified_at=?, verification_method=?,
@@ -530,12 +622,12 @@ export class DbCollectorSink implements CollectorSink {
     });
     this.appendVerificationHistory({
       availabilityId,
-      modelId: existing.model_id,
-      providerId: existing.provider_id,
+      modelId: rowNullableText(existing.model_id),
+      providerId: rowNullableText(existing.provider_id),
       verifiedBy: `collector:${existing.provider_id}`,
-      previousConf: existing.verification_confidence,
-      previousStatus: existing.status,
-      newConf: existing.verification_confidence,
+      previousConf: rowNullableText(existing.verification_confidence),
+      previousStatus: rowNullableText(existing.status),
+      newConf: rowNullableText(existing.verification_confidence),
       newStatus: "unavailable",
       notes: note,
     });
@@ -610,10 +702,13 @@ export class DbCollectorSink implements CollectorSink {
         accessType: a.accessType,
         status: a.status,
         confidence: a.confidence,
-        isFree: a.freeAccess ?? false,
-        pricingClass: "zero_cost_inference",
-        free: { isFree: a.freeAccess ?? false, pricingClass: "zero_cost_inference", accessType: a.accessType, reason: "imported" },
-        inputPricePerMillion: a.pricePerMillionIn ?? null,
+         isFree: a.freeAccess ?? false,
+         pricingClass: "zero_cost_inference",
+         free: { isFree: a.freeAccess ?? false, pricingClass: "zero_cost_inference", accessType: a.accessType, reason: "imported" },
+         freeQuotaValue: a.freeQuotaValue ?? null,
+         freeQuotaUnit: a.freeQuotaUnit ?? null,
+         freeQuotaPeriod: a.freeQuotaPeriod ?? null,
+         inputPricePerMillion: a.pricePerMillionIn ?? null,
         outputPricePerMillion: a.pricePerMillionOut ?? null,
         requiresApiKey: a.requiresApiKey ?? true,
         requiresPaymentMethod: a.requiresPaymentMethod ?? false,

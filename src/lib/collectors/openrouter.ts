@@ -228,7 +228,7 @@ export type FetchLike = (
   ok: boolean;
   status: number;
   headers: { get(name: string): string | null };
-  json(): Promise<any>;
+  json(): Promise<unknown>;
   text(): Promise<string>;
 }>;
 
@@ -270,7 +270,7 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
  * Retries on: network errors, HTTP 429 (honoring Retry-After), and 5xx.
  * Does NOT retry on 4xx (except 429) — those are permanent client errors.
  */
-export async function fetchJsonWithRetry(url: string, opts: FetchOptions = {}): Promise<any> {
+export async function fetchJsonWithRetry(url: string, opts: FetchOptions = {}): Promise<unknown> {
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const maxRetries = opts.maxRetries ?? 3;
   const baseRetryMs = opts.baseRetryMs ?? 400;
@@ -328,11 +328,115 @@ export async function fetchJsonWithRetry(url: string, opts: FetchOptions = {}): 
 // Parsing / validation of the raw catalog
 // ---------------------------------------------------------------------------
 
-export function parseCatalog(json: any): OpenRouterModel[] {
-  if (!json || !Array.isArray(json.data)) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const entries: unknown[] = value;
+  return entries.filter((entry): entry is string => typeof entry === "string");
+}
+
+function parsePricing(value: unknown): OpenRouterPricing | undefined {
+  if (!isRecord(value)) return undefined;
+  const pricing: OpenRouterPricing = {};
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (typeof entry !== "string" && typeof entry !== "number") return undefined;
+    pricing[key] = entry;
+  }
+  return pricing;
+}
+
+function parseArchitecture(value: unknown): OpenRouterArchitecture | undefined {
+  if (!isRecord(value)) return undefined;
+  return {
+    input_modalities: stringArray(value.input_modalities),
+    output_modalities: stringArray(value.output_modalities),
+    modality: optionalString(value.modality),
+    instruct_type: optionalString(value.instruct_type),
+    tokenizer: optionalString(value.tokenizer),
+  };
+}
+
+function parseTopProvider(value: unknown): OpenRouterTopProvider | undefined {
+  if (!isRecord(value)) return undefined;
+  return {
+    is_moderated: typeof value.is_moderated === "boolean" ? value.is_moderated : undefined,
+    context_length: optionalNumber(value.context_length),
+    max_completion_tokens: optionalNumber(value.max_completion_tokens),
+  };
+}
+
+function parseReasoning(value: unknown): OpenRouterReasoning | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  return {
+    default_enabled: typeof value.default_enabled === "boolean" ? value.default_enabled : undefined,
+    default_effort: optionalString(value.default_effort),
+  };
+}
+
+function parseOpenRouterModel(value: unknown): OpenRouterModel {
+  if (!isRecord(value)) return { id: "", name: "" };
+  const requestLimits = value.per_request_limits;
+  const links = value.links;
+  let perRequestLimits: OpenRouterModel["per_request_limits"];
+  if (requestLimits === null) {
+    perRequestLimits = null;
+  } else if (isRecord(requestLimits)) {
+    perRequestLimits = {
+      completion_tokens: optionalNumber(requestLimits.completion_tokens),
+      prompt_tokens: optionalNumber(requestLimits.prompt_tokens),
+    };
+  }
+  let parsedLinks: OpenRouterModel["links"];
+  if (isRecord(links)) {
+    parsedLinks = { details: optionalString(links.details) };
+  }
+  const voices = value.supported_voices;
+  const supportedVoices = voices === null ? null : stringArray(voices);
+  const expirationDate = value.expiration_date;
+  const knowledgeCutoff = value.knowledge_cutoff;
+  return {
+    id: optionalString(value.id) ?? "",
+    name: optionalString(value.name) ?? "",
+    canonical_slug: optionalString(value.canonical_slug),
+    context_length: optionalNumber(value.context_length),
+    created: optionalNumber(value.created),
+    description: optionalString(value.description),
+    architecture: parseArchitecture(value.architecture),
+    pricing: parsePricing(value.pricing),
+    top_provider: parseTopProvider(value.top_provider),
+    per_request_limits: perRequestLimits,
+    supported_parameters: stringArray(value.supported_parameters),
+    supported_voices: supportedVoices,
+    reasoning: parseReasoning(value.reasoning),
+    links: parsedLinks,
+    expiration_date: expirationDate === null || typeof expirationDate === "string"
+      ? expirationDate
+      : undefined,
+    knowledge_cutoff: knowledgeCutoff === null || typeof knowledgeCutoff === "string"
+      ? knowledgeCutoff
+      : undefined,
+  };
+}
+
+export function parseCatalog(json: unknown): OpenRouterModel[] {
+  if (!isRecord(json) || !Array.isArray(json.data)) {
     throw new CollectorHttpError("Malformed catalog: missing `data` array");
   }
-  return json.data as OpenRouterModel[];
+  const entries: unknown[] = json.data;
+  return entries.map(parseOpenRouterModel);
 }
 
 export function authorOf(modelId: string): string {
@@ -377,6 +481,9 @@ export interface NormalizedAvailabilityRow {
   free: FreeClassification;
   inputPricePerMillion: number | null;
   outputPricePerMillion: number | null;
+  freeQuotaValue?: number | null;
+  freeQuotaUnit?: string | null;
+  freeQuotaPeriod?: string | null;
   rateLimitRpm: number | null;
   rateLimitTpm: number | null;
   dailyLimit: number | null;
@@ -393,12 +500,12 @@ export interface NormalizedAvailabilityRow {
   collectionMode: CollectionMode;
 }
 
-export interface NormalizedModel {
+export interface NormalizedModel<TRaw = OpenRouterModel> {
   model: NormalizedModelRow;
   availability: NormalizedAvailabilityRow | null; // null when the model is NOT free
   isFree: boolean;
   free: FreeClassification;
-  raw: OpenRouterModel;
+  raw: TRaw;
 }
 
 /** Turn one raw OpenRouter model into our internal normalized shape. */

@@ -123,4 +123,5 @@ change-detection contract. Without `GROQ_API_KEY` it falls back to a bundled fro
 - User watchlists/alerts (the earlier design draft's `user_watchlist`) are not implemented.
 - The verification queue is computed on read; for very large datasets it could be
   materialized, but current volumes don't need it.
-- Admin authentication is implemented via HTTP Basic Auth (see `CONTRIBUTING.md` → `ADMIN_SECURITY`); admin endpoints are not open.
+- The active preview gate and admin authentication are documented in
+  [SECURITY.md](SECURITY.md).

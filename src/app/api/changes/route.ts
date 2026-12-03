@@ -1,41 +1,38 @@
 import { NextResponse } from "next/server";
-import { getChanges } from "@/lib/queries";
+import { apiErrorResponse } from "@/lib/api-error";
+import { withRequestLogging } from "@/lib/server-logger";
+import { withPublicApiCache } from "@/lib/public-api-cache";
+import { getChangePage } from "@/lib/queries";
 import { getCategorizedChanges, CHANGE_CATEGORY_META } from "@/lib/intelligence";
-import type { ChangeCategory } from "@/lib/intelligence";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export function GET(req: Request) {
+export const GET = withRequestLogging("/api/changes", (req: Request) => {
   try {
     const url = new URL(req.url);
-    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 500);
-    const category = url.searchParams.get("category") as ChangeCategory | null;
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const limit = rawLimit && Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500)
+      : 50;
+    const rawOffset = Number(url.searchParams.get("offset"));
+    const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
+    const category = url.searchParams.get("category")?.trim() || null;
     const provider = url.searchParams.get("provider")?.trim() || null;
     const model = url.searchParams.get("model")?.trim() || null;
 
-    const changes = getChanges(limit);
-    const categorized = getCategorizedChanges(changes);
+    const page = getChangePage({ category, provider, model }, { limit, offset });
+    const categorized = getCategorizedChanges(page.changes);
 
-    const filtered = categorized.filter((c) => {
-      if (category && c.category !== category) return false;
-      if (provider && c.providerId && c.providerId !== provider) return false;
-      if (model && c.modelId && c.modelId !== model) return false;
-      return true;
-    });
-
-    const counts = categorized.reduce<Record<string, number>>((acc, c) => {
-      acc[c.category] = (acc[c.category] ?? 0) + 1;
-      return acc;
-    }, {});
-
-    return NextResponse.json({
-      count: filtered.length,
+    return withPublicApiCache(req, NextResponse.json({
+      count: categorized.length,
       limit,
+      offset,
+      total: page.total,
       filters: { category, provider, model },
       categories: Object.keys(CHANGE_CATEGORY_META),
-      categoryCounts: counts,
-      changes: filtered.map((c) => ({
+      categoryCounts: page.categoryCounts,
+      changes: categorized.map((c) => ({
         id: c.id,
         category: c.category,
         entityId: c.entityId,
@@ -51,8 +48,8 @@ export function GET(req: Request) {
         providerId: c.providerId,
         modelId: c.modelId,
       })),
-    });
+    }));
   } catch (err) {
-    return NextResponse.json({ error: "Failed to load changes", detail: String(err) }, { status: 500 });
+    return apiErrorResponse(req, err, "Failed to load changes");
   }
-}
+});

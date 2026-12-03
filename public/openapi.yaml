@@ -1,0 +1,1887 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FreeAI.today Public API",
+    "version": "1.0.0",
+    "description": "Read-only JSON endpoints for model, provider, harness, and change data. In production these routes remain behind the preview gate; after preview access they require no admin credentials. Admin routes are intentionally excluded."
+  },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
+  "paths": {
+    "/models/free": {
+      "get": {
+        "operationId": "listFreeModels",
+        "summary": "List free models",
+        "description": "Returns filtered free-model views and freshness counts. `limit` and `offset` paginate the filtered results.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of models to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of filtered models to skip.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "expiring",
+            "in": "query",
+            "description": "Keep models with an active free route expiring from today through this many days ahead; results are ordered by earliest matching expiry.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search model names, IDs, families, providers, and descriptions.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "access",
+            "in": "query",
+            "description": "Comma-separated access types or supported aliases.",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/AccessType"
+              }
+            }
+          },
+          {
+            "name": "verified",
+            "in": "query",
+            "description": "Comma-separated verification-confidence values.",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/VerificationConfidence"
+              }
+            }
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "description": "Comma-separated data origins.",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DataOrigin"
+              }
+            }
+          },
+          {
+            "name": "collection_mode",
+            "in": "query",
+            "description": "Comma-separated collection modes.",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/CollectionMode"
+              }
+            }
+          },
+          {
+            "name": "coding",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "reasoning",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "vision",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "toolCalling",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "structuredOutput",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "longContext",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "openSource",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "Comma-separated provider IDs.",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "noPayment",
+            "in": "query",
+            "description": "Require a known, evidenced no-payment-method route. `noCard` is a legacy alias.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "noCard",
+            "in": "query",
+            "deprecated": true,
+            "description": "Alias for `noPayment`.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "noSignup",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "apiKeyRequired",
+            "in": "query",
+            "description": "Filter by whether an API key is required.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "minContext",
+            "in": "query",
+            "description": "Minimum context window in tokens.",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "live-first",
+                "relevance",
+                "context",
+                "coding",
+                "recent",
+                "freshness",
+                "reliability"
+              ],
+              "default": "live-first"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Filtered free-model results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeModelsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{id}": {
+      "get": {
+        "operationId": "getModel",
+        "summary": "Get a model",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model detail, route evidence, compatibility, history, and score.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No model has this ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/providers": {
+      "get": {
+        "operationId": "listProviders",
+        "summary": "List providers",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of providers to return (capped at 500).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of providers to skip.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated providers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvidersResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/providers/{id}/free-models": {
+      "get": {
+        "operationId": "listProviderFreeModels",
+        "summary": "List free models for a provider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider and its currently free models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderFreeModelsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No provider has this ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/harnesses/{id}/free-models": {
+      "get": {
+        "operationId": "listHarnessFreeModels",
+        "summary": "List free models for a coding harness",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Coding harness and compatible free models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessFreeModelsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No coding harness has this ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/changes": {
+      "get": {
+        "operationId": "listChanges",
+        "summary": "List categorized changes",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of matching history rows to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of matching history rows to skip before returning this page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Change category.",
+            "schema": {
+              "$ref": "#/components/schemas/ChangeCategory"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "Provider ID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "description": "Model ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Categorized changes and aggregate category counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangesResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "NullableString": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "NullableNumber": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "NullableInteger": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "AccessType": {
+        "type": "string",
+        "enum": [
+          "completely_free",
+          "free_tier",
+          "free_credits",
+          "free_with_limits",
+          "free_through_aggregator",
+          "free_through_harness",
+          "free_local",
+          "temporarily_free",
+          "community_unofficial",
+          "direct_api"
+        ]
+      },
+      "AvailabilityStatus": {
+        "type": "string",
+        "enum": [
+          "available",
+          "limited",
+          "degraded",
+          "unavailable",
+          "unknown",
+          "temporarily_free"
+        ]
+      },
+      "ProviderCategory": {
+        "type": "string",
+        "enum": [
+          "direct_api",
+          "aggregator",
+          "inference",
+          "coding_harness",
+          "cloud",
+          "local_platform",
+          "hosted_oss"
+        ]
+      },
+      "VerificationConfidence": {
+        "type": "string",
+        "enum": [
+          "verified",
+          "likely",
+          "unverified",
+          "stale"
+        ]
+      },
+      "DataOrigin": {
+        "type": "string",
+        "enum": [
+          "seed",
+          "production",
+          "user_report",
+          "live_collector"
+        ]
+      },
+      "CollectionMode": {
+        "type": "string",
+        "enum": [
+          "live",
+          "frozen",
+          "seed"
+        ]
+      },
+      "FreshnessTier": {
+        "type": "string",
+        "enum": [
+          "live_verified",
+          "likely",
+          "unverified",
+          "seed_demo",
+          "stale",
+          "expired",
+          "unavailable"
+        ]
+      },
+      "PaymentRequirement": {
+        "type": "string",
+        "enum": [
+          "required",
+          "not_required",
+          "unknown"
+        ]
+      },
+      "ChangeCategory": {
+        "type": "string",
+        "enum": [
+          "became_free",
+          "became_paid",
+          "limit_decreased",
+          "limit_increased",
+          "removed",
+          "restored",
+          "provider_changed"
+        ]
+      },
+      "Source": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "title",
+          "sourceType",
+          "providerId",
+          "modelId",
+          "claimSupported",
+          "isVerified",
+          "reliability",
+          "lastCheckedAt",
+          "notes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sourceType": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "providerId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "modelId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "claimSupported": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "isVerified": {
+            "type": "boolean"
+          },
+          "reliability": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "likely",
+              "unverified",
+              "stale",
+              "unknown"
+            ]
+          },
+          "lastCheckedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "title",
+          "sourceType",
+          "providerId",
+          "modelId",
+          "availabilityId",
+          "claimSupported",
+          "dateDiscovered",
+          "dateLastChecked",
+          "isVerified",
+          "reliability",
+          "lastCheckedAt",
+          "lastChangedAt",
+          "notes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sourceType": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "providerId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "modelId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "availabilityId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "claimSupported": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "dateDiscovered": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "dateLastChecked": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "isVerified": {
+            "type": "boolean"
+          },
+          "reliability": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "likely",
+              "unverified",
+              "stale",
+              "unknown"
+            ]
+          },
+          "lastCheckedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "lastChangedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelRoute": {
+        "type": "object",
+        "required": [
+          "availabilityId",
+          "providerId",
+          "providerName",
+          "accessType",
+          "status",
+          "freshness",
+          "freeQuotaValue",
+          "freeQuotaUnit",
+          "freeQuotaPeriod",
+          "dailyLimit",
+          "rateLimitRpm",
+          "requiresPaymentMethod",
+          "paymentRequirement",
+          "paymentRequirementKnown",
+          "requiresApiKey",
+          "requiresSignup",
+          "apiFormat",
+          "lastVerifiedAt",
+          "verificationConfidence",
+          "dataOrigin",
+          "collectionMode",
+          "expiresAt",
+          "sourceUrl",
+          "sources"
+        ],
+        "properties": {
+          "availabilityId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "providerName": {
+            "type": "string"
+          },
+          "accessType": {
+            "$ref": "#/components/schemas/AccessType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AvailabilityStatus"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/FreshnessTier"
+          },
+          "freeQuotaValue": {
+            "$ref": "#/components/schemas/NullableNumber"
+          },
+          "freeQuotaUnit": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freeQuotaPeriod": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "dailyLimit": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "rateLimitRpm": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "requiresPaymentMethod": {
+            "type": "boolean"
+          },
+          "paymentRequirement": {
+            "$ref": "#/components/schemas/PaymentRequirement"
+          },
+          "paymentRequirementKnown": {
+            "type": "boolean"
+          },
+          "requiresApiKey": {
+            "type": "boolean"
+          },
+          "requiresSignup": {
+            "type": "boolean"
+          },
+          "apiFormat": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "lastVerifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "verificationConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "dataOrigin": {
+            "$ref": "#/components/schemas/DataOrigin"
+          },
+          "collectionMode": {
+            "$ref": "#/components/schemas/CollectionMode"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sourceUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelFields": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "family",
+          "version",
+          "providerId",
+          "releaseDate",
+          "contextWindow",
+          "maxOutputTokens",
+          "inputModalities",
+          "outputModalities",
+          "visionSupport",
+          "toolCalling",
+          "structuredOutput",
+          "reasoningSupport",
+          "codingCapability",
+          "isOpenSource",
+          "license",
+          "officialPageUrl",
+          "documentationUrl",
+          "description",
+          "freeRouteCount",
+          "bestAccessType",
+          "bestStatus",
+          "bestConfidence",
+          "bestFreshness",
+          "bestCollectionMode",
+          "dataQuality",
+          "noPaymentMethod",
+          "noCreditCard",
+          "harnessCount",
+          "routes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "family": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "version": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "releaseDate": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "contextWindow": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "maxOutputTokens": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "inputModalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "outputModalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "visionSupport": {
+            "type": "boolean"
+          },
+          "toolCalling": {
+            "type": "boolean"
+          },
+          "structuredOutput": {
+            "type": "boolean"
+          },
+          "reasoningSupport": {
+            "type": "boolean"
+          },
+          "codingCapability": {
+            "$ref": "#/components/schemas/NullableNumber"
+          },
+          "isOpenSource": {
+            "type": "boolean"
+          },
+          "license": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "officialPageUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "documentationUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "description": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freeRouteCount": {
+            "type": "integer"
+          },
+          "bestAccessType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "completely_free",
+              "free_tier",
+              "free_credits",
+              "free_with_limits",
+              "free_through_aggregator",
+              "free_through_harness",
+              "free_local",
+              "temporarily_free",
+              "community_unofficial",
+              "direct_api",
+              null
+            ]
+          },
+          "bestStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "available",
+              "limited",
+              "degraded",
+              "unavailable",
+              "unknown",
+              "temporarily_free",
+              null
+            ]
+          },
+          "bestConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "bestFreshness": {
+            "$ref": "#/components/schemas/FreshnessTier"
+          },
+          "bestCollectionMode": {
+            "$ref": "#/components/schemas/CollectionMode"
+          },
+          "dataQuality": {
+            "type": "string",
+            "enum": [
+              "live",
+              "mixed",
+              "seed",
+              "stale"
+            ]
+          },
+          "noPaymentMethod": {
+            "type": "boolean"
+          },
+          "noCreditCard": {
+            "type": "boolean"
+          },
+          "harnessCount": {
+            "type": "integer"
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelRoute"
+            }
+          }
+        }
+      },
+      "Model": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ModelFields"
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      "Score": {
+        "type": "object",
+        "required": [
+          "total",
+          "capability",
+          "freeAccess",
+          "reliability",
+          "freshness",
+          "availability"
+        ],
+        "properties": {
+          "total": {
+            "type": "number"
+          },
+          "capability": {
+            "type": "number"
+          },
+          "freeAccess": {
+            "type": "number"
+          },
+          "reliability": {
+            "type": "number"
+          },
+          "freshness": {
+            "type": "number"
+          },
+          "availability": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HarnessCompat": {
+        "type": "object",
+        "required": [
+          "id",
+          "modelId",
+          "harnessId",
+          "providerId",
+          "authMethod",
+          "requiresApiKey",
+          "supportsDirectly",
+          "worksWithCustomEndpoint",
+          "worksWithOpenrouter",
+          "setupDifficulty",
+          "knownLimitations",
+          "freeStatus",
+          "lastVerifiedAt",
+          "verificationConfidence",
+          "sourceUrl",
+          "dataOrigin"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "harnessId": {
+            "type": "string"
+          },
+          "providerId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "authMethod": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "requiresApiKey": {
+            "type": "boolean"
+          },
+          "supportsDirectly": {
+            "type": "boolean"
+          },
+          "worksWithCustomEndpoint": {
+            "type": "boolean"
+          },
+          "worksWithOpenrouter": {
+            "type": "boolean"
+          },
+          "setupDifficulty": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "knownLimitations": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freeStatus": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "lastVerifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "verificationConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "sourceUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "dataOrigin": {
+            "$ref": "#/components/schemas/DataOrigin"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangeHistory": {
+        "type": "object",
+        "required": [
+          "id",
+          "entityType",
+          "entityId",
+          "fieldChanged",
+          "oldValue",
+          "newValue",
+          "changeSource",
+          "sourceUrl",
+          "detectedAt",
+          "verifiedAt",
+          "verifiedBy",
+          "notes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "entityType": {
+            "type": "string"
+          },
+          "entityId": {
+            "type": "string"
+          },
+          "fieldChanged": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "oldValue": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "newValue": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "changeSource": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sourceUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "detectedAt": {
+            "type": "string"
+          },
+          "verifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "verifiedBy": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Provider": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "websiteUrl",
+          "apiDocsUrl",
+          "pricingUrl",
+          "hasFreeTier",
+          "freeCreditsAmount",
+          "freeCreditsCurrency",
+          "rateLimitRpm",
+          "rateLimitTpm",
+          "dailyRequestLimit",
+          "monthlyTokenLimit",
+          "requiresPaymentMethod",
+          "requiresSignup",
+          "geographicRestrictions",
+          "termsRestrictions",
+          "status",
+          "lastVerifiedAt",
+          "verificationConfidence",
+          "dataOrigin"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/ProviderCategory"
+          },
+          "websiteUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "apiDocsUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "pricingUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "hasFreeTier": {
+            "type": "boolean"
+          },
+          "freeCreditsAmount": {
+            "$ref": "#/components/schemas/NullableNumber"
+          },
+          "freeCreditsCurrency": {
+            "type": "string"
+          },
+          "rateLimitRpm": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "rateLimitTpm": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "dailyRequestLimit": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "monthlyTokenLimit": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "requiresPaymentMethod": {
+            "type": "boolean"
+          },
+          "requiresSignup": {
+            "type": "boolean"
+          },
+          "geographicRestrictions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "termsRestrictions": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AvailabilityStatus"
+          },
+          "lastVerifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "verificationConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "dataOrigin": {
+            "$ref": "#/components/schemas/DataOrigin"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderFreeModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "accessType",
+          "status",
+          "freshness",
+          "freeQuotaValue",
+          "freeQuotaUnit",
+          "freeQuotaPeriod",
+          "dailyLimit",
+          "rateLimitRpm",
+          "requiresPaymentMethod",
+          "dataOrigin",
+          "lastVerifiedAt",
+          "verificationConfidence",
+          "sourceUrl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "accessType": {
+            "$ref": "#/components/schemas/AccessType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AvailabilityStatus"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/FreshnessTier"
+          },
+          "freeQuotaValue": {
+            "$ref": "#/components/schemas/NullableNumber"
+          },
+          "freeQuotaUnit": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freeQuotaPeriod": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "dailyLimit": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "rateLimitRpm": {
+            "$ref": "#/components/schemas/NullableInteger"
+          },
+          "requiresPaymentMethod": {
+            "type": "boolean"
+          },
+          "dataOrigin": {
+            "$ref": "#/components/schemas/DataOrigin"
+          },
+          "lastVerifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "verificationConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "sourceUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HarnessFreeModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "providerId",
+          "providerName",
+          "authMethod",
+          "requiresApiKey",
+          "worksWithCustomEndpoint",
+          "worksWithOpenrouter",
+          "setupDifficulty",
+          "knownLimitations",
+          "freeStatus",
+          "freshness",
+          "verificationConfidence",
+          "lastVerifiedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "providerId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "providerName": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "authMethod": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "requiresApiKey": {
+            "type": "boolean"
+          },
+          "worksWithCustomEndpoint": {
+            "type": "boolean"
+          },
+          "worksWithOpenrouter": {
+            "type": "boolean"
+          },
+          "setupDifficulty": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "knownLimitations": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freeStatus": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/FreshnessTier"
+          },
+          "verificationConfidence": {
+            "$ref": "#/components/schemas/VerificationConfidence"
+          },
+          "lastVerifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CategorizedChange": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "entityId",
+          "entityName",
+          "fieldChanged",
+          "oldValue",
+          "newValue",
+          "detectedAt",
+          "verifiedAt",
+          "notes",
+          "sourceUrl",
+          "scope",
+          "providerId",
+          "modelId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/ChangeCategory"
+          },
+          "entityId": {
+            "type": "string"
+          },
+          "entityName": {
+            "type": "string"
+          },
+          "fieldChanged": {
+            "type": "string"
+          },
+          "oldValue": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "newValue": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "detectedAt": {
+            "type": "string"
+          },
+          "verifiedAt": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "sourceUrl": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "model",
+              "provider",
+              "global"
+            ]
+          },
+          "providerId": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "modelId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelFilters": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string"
+          },
+          "access": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessType"
+            }
+          },
+          "verified": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VerificationConfidence"
+            }
+          },
+          "origin": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataOrigin"
+            }
+          },
+          "collection_mode": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionMode"
+            }
+          },
+          "coding": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          },
+          "vision": {
+            "type": "boolean"
+          },
+          "toolCalling": {
+            "type": "boolean"
+          },
+          "structuredOutput": {
+            "type": "boolean"
+          },
+          "longContext": {
+            "type": "boolean"
+          },
+          "openSource": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "harness": {
+            "type": "string"
+          },
+          "noPayment": {
+            "type": "boolean"
+          },
+          "noSignup": {
+            "type": "boolean"
+          },
+          "apiKeyRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "minContext": {
+            "type": "number"
+          },
+          "sort": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": false
+      },
+      "FreshnessCounts": {
+        "type": "object",
+        "required": [
+          "live_verified",
+          "likely",
+          "unverified",
+          "seed_demo",
+          "stale",
+          "expired",
+          "unavailable"
+        ],
+        "properties": {
+          "live_verified": {
+            "type": "integer"
+          },
+          "likely": {
+            "type": "integer"
+          },
+          "unverified": {
+            "type": "integer"
+          },
+          "seed_demo": {
+            "type": "integer"
+          },
+          "stale": {
+            "type": "integer"
+          },
+          "expired": {
+            "type": "integer"
+          },
+          "unavailable": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FreeModelsResponse": {
+        "type": "object",
+        "required": [
+          "count",
+          "limit",
+          "offset",
+          "filters",
+          "freshness",
+          "note",
+          "models"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ModelFilters"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/FreshnessCounts"
+          },
+          "note": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Model"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ModelFields"
+          },
+          {
+            "type": "object",
+            "required": [
+              "score",
+              "harnessCompat",
+              "sources",
+              "changes"
+            ],
+            "properties": {
+              "score": {
+                "$ref": "#/components/schemas/Score"
+              },
+              "harnessCompat": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/HarnessCompat"
+                }
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SourceRecord"
+                }
+              },
+              "changes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ChangeHistory"
+                }
+              }
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      "ProvidersResponse": {
+        "type": "object",
+        "required": [
+          "count",
+          "limit",
+          "offset",
+          "providers"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderFreeModelsResponse": {
+        "type": "object",
+        "required": [
+          "provider",
+          "count",
+          "freeModels"
+        ],
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "freeModels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderFreeModel"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HarnessFreeModelsResponse": {
+        "type": "object",
+        "required": [
+          "harness",
+          "count",
+          "freeModels"
+        ],
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "freeModels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HarnessFreeModel"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangeFilters": {
+        "type": "object",
+        "required": [
+          "category",
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/NullableString"
+          },
+          "model": {
+            "$ref": "#/components/schemas/NullableString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CategoryCounts": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer"
+        }
+      },
+      "ChangesResponse": {
+        "type": "object",
+        "required": [
+          "count",
+          "limit",
+          "offset",
+          "total",
+          "filters",
+          "categories",
+          "categoryCounts",
+          "changes"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ChangeFilters"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeCategory"
+            }
+          },
+          "categoryCounts": {
+            "$ref": "#/components/schemas/CategoryCounts"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CategorizedChange"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

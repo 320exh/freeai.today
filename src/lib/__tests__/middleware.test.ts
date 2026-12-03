@@ -8,6 +8,7 @@ let middlewareFn: MiddlewareFn;
 
 async function callMiddleware(pathname: string, opts: {
   ip?: string | null;
+  method?: string;
   extraHeaders?: Record<string, string>;
   authHeader?: string | null;
 } = {}): Promise<Response> {
@@ -29,7 +30,10 @@ async function callMiddleware(pathname: string, opts: {
     headers["authorization"] = opts.authHeader;
   }
   Object.assign(headers, opts.extraHeaders ?? {});
-  const req = new NextRequest(`https://freeai.today${pathname}`, { method: "GET", headers });
+  const req = new NextRequest(`https://freeai.today${pathname}`, {
+    method: opts.method ?? "GET",
+    headers,
+  });
   return middlewareFn(req);
 }
 
@@ -75,8 +79,50 @@ describe("middleware", () => {
     }
   });
 
+  it("overwrites an incoming request ID and forwards its generated ID to the route", async () => {
+    const response = await callMiddleware("/api/health", {
+      extraHeaders: { "x-request-id": "client-chosen-id" },
+    });
+    const requestId = response.headers.get("x-request-id");
+
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(requestId).not.toBe("client-chosen-id");
+    expect(response.headers.get("x-middleware-request-x-request-id")).toBe(requestId);
+  });
+
+  it("logs early API responses with the same response request ID", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const response = await callMiddleware("/api/health", {
+      authHeader: null,
+      extraHeaders: { "x-request-id": "client-chosen-id" },
+    });
+    const requestId = response.headers.get("x-request-id");
+    const record = info.mock.calls
+      .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+      .find((entry) => entry.msg === "API request");
+
+    expect(response.status).toBe(401);
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(requestId).not.toBe("client-chosen-id");
+    expect(record).toMatchObject({
+      level: "info",
+      requestId,
+      route: "/api/health",
+      status: 401,
+    });
+    expect(typeof record?.durationMs).toBe("number");
+  });
+
   it("shows the construction page with an unlock button on every public page path", async () => {
-    const paths = ["/", "/dashboard", "/models", "/models/example", "/_next/static/chunks/app.js"];
+    const paths = [
+      "/",
+      "/dashboard",
+      "/models",
+      "/models/example",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/_next/static/chunks/app.js",
+    ];
 
     for (const path of paths) {
       const res = await callMiddleware(path, { authHeader: null });
@@ -112,10 +158,42 @@ describe("middleware", () => {
     const page = await callMiddleware("/dashboard", { authHeader: null });
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("under construction");
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    expect(page.headers.get("Cache-Control")).not.toMatch(/public/i);
 
-    const api = await callMiddleware("/api/models/free", { authHeader: null });
+    const api = await callMiddleware("/api/health", { authHeader: null });
     expect(api.status).toBe(401);
     expect(api.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
+    expect(api.headers.get("Cache-Control") ?? "").not.toMatch(/public/i);
+
+    const health = await callMiddleware("/api/health", { authHeader: null });
+    expect(health.status).toBe(401);
+    expect(health.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
+    expect(health.headers.get("Cache-Control") ?? "").not.toMatch(/public/i);
+  });
+
+  it("allows unauthenticated GETs only for the six approved public API paths", async () => {
+    for (const path of PUBLIC_PATHS) {
+      const response = await callMiddleware(path, { authHeader: null });
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get("WWW-Authenticate"), path).toBeNull();
+    }
+  });
+
+  it("keeps other API paths and non-GET methods behind the preview gate", async () => {
+    const requests = [
+      { path: "/api/health" },
+      { path: "/api/models/abc123/extra" },
+      { path: "/api/providers/abc123/free-models/extra" },
+      { path: "/api/changes", method: "POST" },
+      { path: "/api/providers", method: "HEAD" },
+    ];
+
+    for (const { path, method } of requests) {
+      const response = await callMiddleware(path, { authHeader: null, method });
+      expect(response.status, `${method ?? "GET"} ${path}`).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
+    }
   });
 
   it("allows valid preview credentials on app pages without applying API rate limits", async () => {
@@ -142,6 +220,7 @@ describe("middleware", () => {
     }
     const rejected = await callMiddleware("/api/changes", { ip });
     expect(rejected.status).toBe(429);
+    expect(rejected.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     const body = await rejected.json();
     expect(body).toEqual({ error: "rate limit exceeded", retryAfter: expect.any(Number) });
     expect(typeof rejected.headers.get("Retry-After")).toBe("string");
@@ -199,12 +278,13 @@ describe("middleware", () => {
     warn.mockRestore();
   });
 
-  it("does not rate-limit excluded admin/verification endpoints", async () => {
+  it("does not consume the failure budget for valid admin API authentication", async () => {
     const paths = ["/api/verification-queue", "/api/admin/collect/gemini", "/api/admin/collect/openrouter"];
+    const validAuth = `Basic ${Buffer.from("admin:test-password").toString("base64")}`;
     for (const p of paths) {
-      for (let i = 0; i < 80; i++) {
-        const res = await callMiddleware(p, { ip: "203.0.113.7" });
-        expect(res.status).toBe(200); // never throttled (auth handles these)
+      for (let i = 0; i < 12; i++) {
+        const res = await callMiddleware(p, { ip: "203.0.113.7", authHeader: validAuth });
+        expect(res.status).toBe(200);
       }
     }
   });
@@ -255,12 +335,109 @@ describe("middleware", () => {
     expect(res.headers.get("x-verified-by")).toBe("admin");
   });
 
-  it("does not apply rate limiting to admin pages", async () => {
+  it("does not consume the failure budget for valid admin page authentication", async () => {
     const validAuth = "Basic " + Buffer.from("admin:test-password").toString("base64");
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 12; i++) {
       const res = await callMiddleware("/admin/secret", { ip: "203.0.113.7", authHeader: validAuth });
       expect(res.status).toBe(200);
     }
+  });
+
+  it("throttles failed admin attempts across protected routes without logging credentials", async () => {
+    const ip = "203.0.113.77";
+    const failedAuth = `Basic ${Buffer.from("admin:private-test-password").toString("base64")}`;
+    const validAuth = `Basic ${Buffer.from("admin:test-password").toString("base64")}`;
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const paths = [
+      "/admin",
+      "/api/verification-queue",
+      "/api/admin/collect/openrouter",
+      "/api/admin/collect/gemini",
+    ];
+
+    for (let index = 0; index < 9; index++) {
+      const response = await callMiddleware(paths[index % paths.length], { ip, authHeader: failedAuth });
+      expect(response.status).not.toBe(429);
+    }
+
+    // Successful authentication does not consume one of the ten failure slots.
+    expect((await callMiddleware("/admin", { ip, authHeader: validAuth })).status).toBe(200);
+
+    const tenthFailure = await callMiddleware("/api/verification-queue", { ip, authHeader: failedAuth });
+    expect(tenthFailure.status).not.toBe(429);
+    const failureLogs = log.mock.calls
+      .map(([entry]) => String(entry))
+      .filter((entry) => entry.includes('"event":"admin_auth_failed"'));
+    expect(failureLogs).toHaveLength(10);
+
+    for (const line of failureLogs) {
+      const record = JSON.parse(line) as Record<string, unknown> & {
+        event: string;
+        ip: string;
+        path: string;
+        timestamp: string;
+      };
+      expect(record).toMatchObject({ event: "admin_auth_failed", ip });
+      expect(record.level).toBe("warn");
+      expect(record.msg).toBe("admin_auth_failed");
+      expect(record.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(record.route).toBe(record.path);
+      expect(typeof record.durationMs).toBe("number");
+      expect(record.path).toMatch(/^\/(admin|api\/)/);
+      expect(record.timestamp).toBe("2026-01-01T00:00:00.000Z");
+      expect(line).not.toContain("private-test-password");
+      expect(line).not.toContain(Buffer.from("admin:private-test-password").toString("base64"));
+      expect(line.toLowerCase()).not.toContain("authorization");
+    }
+
+    const blocked = await callMiddleware("/api/admin/collect/gemini", { ip, authHeader: validAuth });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe("900");
+    expect(await blocked.json()).toEqual({ error: "Too many failed authentication attempts" });
+  });
+
+  it("counts and logs missing admin API credentials without logging submitted headers", async () => {
+    const ip = "203.0.113.79";
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    for (let index = 0; index < 10; index++) {
+      const response = await callMiddleware("/api/verification-queue", { ip });
+      expect(response.status).toBe(401);
+    }
+
+    const failedLogs = log.mock.calls
+      .map(([entry]) => String(entry))
+      .filter((entry) => entry.includes('"event":"admin_auth_failed"'));
+    expect(failedLogs).toHaveLength(10);
+    for (const line of failedLogs) {
+      expect(JSON.parse(line)).toMatchObject({
+        event: "admin_auth_failed",
+        ip,
+        path: "/api/verification-queue",
+        timestamp: "2026-01-01T00:00:00.000Z",
+      });
+      expect(line.toLowerCase()).not.toContain("authorization");
+    }
+
+    const validAuth = `Basic ${Buffer.from("admin:test-password").toString("base64")}`;
+    const blocked = await callMiddleware("/api/verification-queue", { ip, authHeader: validAuth });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe("900");
+  });
+
+  it("re-allows admin authentication after the failure window expires", async () => {
+    const ip = "203.0.113.78";
+    const failedAuth = `Basic ${Buffer.from("admin:wrong-password").toString("base64")}`;
+    const validAuth = `Basic ${Buffer.from("admin:test-password").toString("base64")}`;
+    for (let index = 0; index < 10; index++) {
+      await callMiddleware("/api/verification-queue", { ip, authHeader: failedAuth });
+    }
+
+    expect((await callMiddleware("/admin", { ip, authHeader: validAuth })).status).toBe(429);
+    vi.setSystemTime(new Date("2026-01-01T00:15:00.001Z"));
+    const allowed = await callMiddleware("/admin", { ip, authHeader: validAuth });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get("x-verified-by")).toBe("admin");
   });
 
   it("matches the six verified public endpoints (does not error on them)", async () => {

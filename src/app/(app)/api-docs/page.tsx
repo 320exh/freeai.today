@@ -1,43 +1,83 @@
 import Link from "next/link";
+import { PageHeader, SectionHead } from "@/components/ui";
 
-export const metadata = { title: "Public API" };
+export const metadata = {
+  title: "Public API",
+  alternates: { canonical: "/api-docs" },
+};
 
-function Endpoint({ method, path, desc }: { method: string; path: string; desc: string }) {
+const ENDPOINTS: { method: string; path: string; desc: string }[] = [
+  {
+    method: "GET",
+    path: "/api/models/free",
+    desc: "All currently-free models with their routes. Supports filters: q, access, coding, vision, reasoning, toolCalling, openSource, provider, harness, noPayment, noSignup, minContext, sort.",
+  },
+  { method: "GET", path: "/api/models/{id}", desc: "Full detail for one model: routes, harness compatibility, sources, change history." },
+  { method: "GET", path: "/api/providers", desc: "All providers and aggregators." },
+  { method: "GET", path: "/api/providers/{id}/free-models", desc: "Free models currently available through a given provider." },
+  { method: "GET", path: "/api/harnesses/{id}/free-models", desc: "Free models usable with a given coding harness." },
+  { method: "GET", path: "/api/changes", desc: "Recent change-history entries (free-status changes). Use ?limit=N." },
+];
+
+function Path({ path }: { path: string }) {
+  // Highlight {params} so the variable part of a route reads at a glance.
+  const parts = path.split(/(\{[^}]+\})/g);
   return (
-    <div className="card p-4 flex flex-col gap-2">
-      <div className="flex items-center gap-3 flex-wrap">
-        <span className="chip" style={{ color: "#34d399", borderColor: "#1f5e47", background: "#0e1f18" }}>{method}</span>
-        <code className="mono text-[13px] text-[var(--accent)]">{path}</code>
-      </div>
-      <p className="text-[13px] text-[var(--fg-dim)]">{desc}</p>
-    </div>
+    <code className="mono text-[13px] break-all">
+      {parts.map((p, i) =>
+        p.startsWith("{") ? (
+          <span key={i} className="text-[var(--fg-mute)]">
+            {p}
+          </span>
+        ) : (
+          <span key={i}>{p}</span>
+        )
+      )}
+    </code>
   );
 }
 
 export default function ApiDocsPage() {
   return (
-    <div className="flex flex-col gap-6 max-w-3xl">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Public API</h1>
-        <p className="text-[var(--fg-dim)] text-[13.5px]">Read-only JSON endpoints. No auth required (rate-limited in production).</p>
-      </div>
+    <div className="flex flex-col gap-10 max-w-4xl">
+      <PageHeader
+        eyebrow="Developers"
+        title="Public API"
+        lede="Read-only public JSON endpoints. The production preview gate remains active; after preview access, these routes require no admin credentials and are rate-limited in production. Admin-only routes are not listed here."
+      />
+
+      <p className="text-[13px] text-[var(--fg-dim)]">
+        Machine-readable contract:{" "}
+        <Link href="/openapi.yaml" className="link">
+          OpenAPI 3.1 specification
+        </Link>
+      </p>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Endpoints</h2>
-        <Endpoint method="GET" path="/api/models/free" desc="All currently-free models with their routes. Supports filters: q, access, coding, vision, reasoning, toolCalling, openSource, provider, harness, noPayment, noSignup, minContext, sort." />
-        <Endpoint method="GET" path="/api/models/{id}" desc="Full detail for one model: routes, harness compatibility, sources, change history." />
-        <Endpoint method="GET" path="/api/providers" desc="All providers and aggregators." />
-        <Endpoint method="GET" path="/api/providers/{id}/free-models" desc="Free models currently available through a given provider." />
-        <Endpoint method="GET" path="/api/harnesses/{id}/free-models" desc="Free models usable with a given coding harness." />
-        <Endpoint method="GET" path="/api/changes" desc="Recent change-history entries (free-status changes). Use ?limit=N." />
+        <SectionHead title="Endpoints" count={ENDPOINTS.length} />
+        <ul className="sheet ruled overflow-hidden">
+          {ENDPOINTS.map((e) => (
+            <li key={e.path} className="px-4 py-3.5 grid sm:grid-cols-[52px_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+              <span className="tag self-start w-fit" data-tone="ok">
+                {e.method}
+              </span>
+              <div className="min-w-0 flex flex-col gap-1">
+                <Path path={e.path} />
+                <p className="text-[13px] text-[var(--fg-dim)] leading-relaxed">{e.desc}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Example</h2>
-        <div className="card p-4 flex flex-col gap-2">
-          <code className="mono text-[12.5px] text-[var(--fg-dim)]"># Free coding models usable with OpenCode</code>
-          <code className="mono text-[12.5px] text-[var(--accent)]">GET /api/models/free?harness=opencode&coding=true&vision=false</code>
-          <pre className="mono text-[12px] bg-[var(--bg)] p-3 rounded-md overflow-x-auto scrollbar-thin text-[var(--fg-dim)]">{`{
+        <SectionHead title="Example" desc="Free coding models usable with OpenCode." />
+        <div className="rounded-[var(--radius)] overflow-hidden border border-[var(--border-strong)]">
+          <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-elev2)] flex items-center gap-3 flex-wrap">
+            <span className="tag" data-tone="ok">GET</span>
+            <code className="mono text-[12.5px] break-all">/api/models/free?harness=opencode&amp;coding=true&amp;vision=false</code>
+          </div>
+          <pre className="mono text-[12px] leading-relaxed bg-[var(--bg-inset)] p-4 overflow-x-auto scrollbar-thin text-[var(--fg-dim)]">{`{
   "count": 12,
   "models": [
     { "id": "deepseek-chat", "name": "DeepSeek V3 (Chat)",
@@ -46,11 +86,14 @@ export default function ApiDocsPage() {
   ]
 }`}</pre>
         </div>
+        <p className="text-[13px] text-[var(--fg-dim)]">
+          Live tester:{" "}
+          <Link href="/models?harness=opencode&coding=true" className="link">
+            open the models page with filters
+          </Link>{" "}
+          <span aria-hidden>→</span>
+        </p>
       </section>
-
-      <div className="text-[13px] text-[var(--fg-dim)]">
-        Live tester: <Link href="/models?harness=opencode&coding=true" className="text-[var(--accent)] hover:underline">open the models page with filters →</Link>
-      </div>
     </div>
   );
 }

@@ -1,16 +1,23 @@
 import Link from "next/link";
+import { Wordmark } from "@/components/Nav";
+import { NotFoundContent } from "@/components/NotFoundContent";
+import { SkipLink } from "@/components/SkipLink";
 
+// Root 404 for unmatched URLs: rendered without the app shell, so it brings its own header.
 export default function NotFound() {
   return (
-    <div className="flex flex-col gap-4 items-start">
-      <h1 className="text-2xl font-bold tracking-tight">Not found</h1>
-      <p className="text-[var(--fg-dim)] text-[14px]">
-        We couldn&apos;t find that model, provider, or harness. It may have been removed, renamed, or never existed.
-      </p>
-      <div className="flex gap-3">
-        <Link href="/models" className="btn btn-primary">Browse models</Link>
-        <Link href="/" className="btn">Home</Link>
-      </div>
-    </div>
+    <>
+      <SkipLink />
+      <header className="border-b border-[var(--border)]">
+        <div className="w-full mx-auto max-w-[1400px] px-4 sm:px-6 h-[var(--header-h)] flex items-center">
+          <Link href="/" aria-label="FreeAI.today home">
+            <Wordmark />
+          </Link>
+        </div>
+      </header>
+      <main id="content" tabIndex={-1} className="flex-1 w-full mx-auto max-w-[1400px] px-4 sm:px-6 pt-7 pb-12">
+        <NotFoundContent />
+      </main>
+    </>
   );
 }

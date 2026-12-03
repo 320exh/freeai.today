@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/api-error";
+import { withRequestLogging } from "@/lib/server-logger";
 import { getVerificationQueue, detectContradictions, type QueueSeverity } from "@/lib/queries";
 import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+export const GET = withRequestLogging("/api/verification-queue", async (req: Request) => {
   const username = await verifyBasicAuth(req.headers.get("authorization"));
   if (!username) {
     return unauthorizedResponse();
@@ -26,6 +28,6 @@ export async function GET(req: Request) {
       contradictions: issues,
     });
   } catch (err) {
-    return NextResponse.json({ error: "Failed to load verification queue", detail: String(err) }, { status: 500 });
+    return apiErrorResponse(req, err, "Failed to load verification queue");
   }
-}
+});

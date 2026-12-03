@@ -121,6 +121,7 @@ describe("API Route Security Boundaries", () => {
       const req = createRequest({ auth: undefined });
       const res = await POST(req);
       expect(res.status).toBe(401);
+      expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
     it("rejects request with invalid credentials (401)", async () => {
@@ -192,6 +193,7 @@ describe("API Route Security Boundaries", () => {
       const req = createRequest({ method: "GET" });
       const res = await GET(req);
       expect(res.status).toBe(401);
+      expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
     it("GET request works with valid credentials", async () => {
@@ -208,6 +210,7 @@ describe("API Route Security Boundaries", () => {
       const req = createRequest({ auth: undefined });
       const res = await POST(req);
       expect(res.status).toBe(401);
+      expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
     it("rejects request with invalid credentials (401)", async () => {
@@ -279,6 +282,7 @@ describe("API Route Security Boundaries", () => {
       const req = createRequest({ method: "GET" });
       const res = await GET(req);
       expect(res.status).toBe(401);
+      expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
     it("GET request works with valid credentials", async () => {
@@ -302,6 +306,7 @@ describe("API Route Security Boundaries", () => {
       const { GET } = await import("@/app/api/verification-queue/route");
       const res = await GET(queueRequest());
       expect(res.status).toBe(401);
+      expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
     it("rejects request with invalid credentials with 401", async () => {

@@ -1,4 +1,4 @@
-import { runOpenRouterCollector, runGeminiCollector, runGroqCollector, formatRunReport } from "./run";
+import { runOpenRouterCollector, runGeminiCollector, runGroqCollector, runSambaNovaCollector, formatRunReport } from "./run";
 import { loadEnv } from "./loadEnv";
 
 async function main() {
@@ -11,11 +11,12 @@ async function main() {
     openrouter: () => runOpenRouterCollector({ dryRun }),
     gemini: () => runGeminiCollector({ dryRun }),
     groq: () => runGroqCollector({ dryRun }),
+    sambanova: () => runSambaNovaCollector({ dryRun }),
   };
 
   const run = runners[collectorArg];
   if (!run) {
-    console.error(`Unknown collector "${collectorArg}". Supported: openrouter, gemini, groq.`);
+    console.error(`Unknown collector "${collectorArg}". Supported: openrouter, gemini, groq, sambanova.`);
     process.exit(2);
   }
 

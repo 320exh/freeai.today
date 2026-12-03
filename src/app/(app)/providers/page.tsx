@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getAllProviders, getAvailability } from "@/lib/queries";
-import { CategoryBadge, ConfidenceBadge, FreshnessBadge, StatusPill } from "@/components/ui";
+import { CategoryBadge, EmptyState, FreshnessBadge, PageHeader, StatusPill, Tag } from "@/components/ui";
 import { daysAgo } from "@/lib/format";
 import type { FreshnessTier } from "@/lib/types";
 
@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 export const metadata = {
   title: "Free AI Providers & Aggregators",
   description: "Providers and aggregators offering free AI model access — free tiers, credits, rate limits, and signup requirements.",
+  alternates: { canonical: "/providers" },
 };
 
 function providerTier(p: { dataOrigin?: string; verificationConfidence: string }): FreshnessTier {
@@ -31,37 +32,69 @@ export default function ProvidersPage() {
 
   const sorted = [...providers].sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0));
 
+  const max = Math.max(1, ...sorted.map((p) => counts.get(p.id) ?? 0));
+  const GRID = "md:grid md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(0,1.6fr)_minmax(0,1.1fr)] md:gap-5 md:items-center";
+
   return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Providers & Aggregators</h1>
-        <p className="text-[var(--fg-dim)] text-[13.5px]">{providers.length} tracked. Each shows its current free-access footprint.</p>
-      </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {sorted.map((p) => (
-          <Link key={p.id} href={`/providers/${p.id}`} className="card card-hover p-4 flex flex-col gap-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="font-semibold">{p.name}</div>
-              <StatusPill status={p.status} />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <CategoryBadge category={p.category} />
-              {p.hasFreeTier && <span className="chip" style={{ color: "#60a5fa", borderColor: "#274a73", background: "#0d1929" }}>FREE TIER</span>}
-              {p.freeCreditsAmount != null && (
-                <span className="chip" style={{ color: "#c084fc", borderColor: "#4a2e6b", background: "#1a1024" }}>
-                  ${p.freeCreditsAmount} CREDITS
-                </span>
-              )}
-              {!p.requiresPaymentMethod && <span className="chip" style={{ color: "#34d399", borderColor: "#1f5e47", background: "#0e1f18" }}>NO CARD</span>}
-            </div>
-            <div className="flex items-center justify-between text-[12.5px] text-[var(--fg-dim)] border-t border-[var(--border)] pt-2.5">
-              <span className="text-[var(--accent)] font-semibold">{counts.get(p.id) ?? 0} free models</span>
-              <FreshnessBadge tier={providerTier(p)} />
-            </div>
-            <div className="text-[11.5px] text-[var(--fg-mute)]">verified {daysAgo(p.lastVerifiedAt)}</div>
-          </Link>
-        ))}
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Directory"
+        title="Providers & Aggregators"
+        lede={
+          <>
+            <span className="num text-[var(--fg)]">{providers.length}</span> tracked, sorted by current free-model count.
+            Each shows its current free-access footprint.
+          </>
+        }
+      />
+
+      {sorted.length === 0 ? (
+        <EmptyState>No providers tracked yet.</EmptyState>
+      ) : (
+        <div className="sheet overflow-hidden">
+          <div className={`hidden ${GRID} px-4 py-2 border-b border-[var(--border-strong)] eyebrow !text-[10.5px]`}>
+            <span>Provider</span>
+            <span>Free models</span>
+            <span>Offer</span>
+            <span>Status &amp; data</span>
+          </div>
+          <ul className="ruled">
+            {sorted.map((p) => {
+              const n = counts.get(p.id) ?? 0;
+              return (
+                <li key={p.id}>
+                  <Link href={`/providers/${p.id}`} className={`row-link block px-4 py-3.5 ${GRID}`}>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[15px] truncate">{p.name}</div>
+                      <CategoryBadge category={p.category} />
+                    </div>
+                    <div className="flex items-center gap-3 mt-2 md:mt-0">
+                      <span className="num text-[18px] leading-none w-8 shrink-0">{n}</span>
+                      <span className="text-[12px] text-[var(--fg-dim)] -ml-1 md:sr-only">free models</span>
+                      <div className="bar flex-1 max-w-[140px]" aria-hidden>
+                        <span style={{ width: `${(n / max) * 100}%` }} />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-2 md:mt-0">
+                      {p.hasFreeTier && <Tag tone="info">Free tier</Tag>}
+                      {p.freeCreditsAmount != null && <Tag tone="plum">${p.freeCreditsAmount} credits</Tag>}
+                      {!p.requiresPaymentMethod && <Tag tone="ok">No card</Tag>}
+                      {!p.hasFreeTier && p.freeCreditsAmount == null && p.requiresPaymentMethod && (
+                        <span className="text-[12px] text-[var(--fg-mute)]">—</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap md:flex-col gap-x-3 gap-y-0.5 mt-2 md:mt-0">
+                      <StatusPill status={p.status} />
+                      <FreshnessBadge tier={providerTier(p)} />
+                      <span className="text-[11.5px] text-[var(--fg-mute)] num">verified {daysAgo(p.lastVerifiedAt)}</span>
+                    </div>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

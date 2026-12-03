@@ -1,12 +1,19 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { getAllProviders, getAllHarnesses, queryModels } from "@/lib/queries";
-import { ModelCard } from "@/components/ModelCard";
+import { ModelList } from "@/components/ModelCard";
+import { EmptyState, PageHeader } from "@/components/ui";
 import { FilterBar } from "@/components/FilterBar";
 import type { ModelFilters } from "@/lib/queries";
 import type { AccessType, VerificationConfidence, DataOrigin, CollectionMode } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+export const metadata = {
+  title: "Free AI Models",
+  description: "Browse free AI models with current access routes, provider details, capability filters, and verification context.",
+  alternates: { canonical: "/models" },
+};
 
 function csv(v: string | string[] | undefined): string[] {
   if (!v) return [];
@@ -51,41 +58,51 @@ export default async function ModelsPage({
   const seedInResults = results.filter((m) => m.dataQuality === "seed" || m.dataQuality === "mixed").length;
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Models</h1>
-          <p className="text-[var(--fg-dim)] text-[13.5px]">
-            {results.length} model{results.length === 1 ? "" : "s"} matching current filters
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Catalogue"
+        title="Models"
+        actions={
+          <Link href="/best" className="btn">
+            Best free rankings <span aria-hidden>→</span>
+          </Link>
+        }
+        lede={
+          <>
+            <span className="num text-[var(--fg)]">{results.length}</span> model{results.length === 1 ? "" : "s"} matching current filters
             {filters.q ? ` for “${filters.q}”` : ""}.
-          </p>
-          {seedInResults > 0 && (
-            <p className="text-[12px] text-[#d9c27a] mt-1">
-              {seedInResults} of these rely on demo/seed data — confirm against the linked source before relying.
-            </p>
-          )}
-        </div>
-        <Link href="/best" className="btn">
-          Best free rankings →
-        </Link>
-      </div>
+            {seedInResults > 0 && (
+              <span className="block text-[13px] mt-1 tone-text" data-tone="seed">
+                {seedInResults} of these rely on demo/seed data — confirm against the linked source before relying.
+              </span>
+            )}
+          </>
+        }
+      />
 
-      <div className="grid lg:grid-cols-[300px_1fr] gap-5 items-start">
-        <Suspense fallback={<div className="card p-4 text-[var(--fg-dim)]">Loading filters…</div>}>
-          <FilterBar providers={providers} harnesses={harnesses} />
+      <div className="grid lg:grid-cols-[290px_minmax(0,1fr)] gap-6 items-start">
+        <Suspense fallback={<div className="sheet p-4 text-[var(--fg-dim)] text-[13px]">Loading filters…</div>}>
+          <FilterBar
+            providers={providers}
+            harnesses={harnesses}
+            resultCount={results.length}
+            resultNoun={{ singular: "model", plural: "models" }}
+          />
         </Suspense>
 
-        <div>
+        <div className="min-w-0">
           {results.length === 0 ? (
-            <div className="card p-10 text-center text-[var(--fg-dim)]">
-              No models match these filters. <Link href="/models" className="text-[var(--accent)] underline">Reset</Link>
-            </div>
+            <EmptyState
+              action={
+                <Link href="/models" className="btn btn-sm">
+                  Reset filters
+                </Link>
+              }
+            >
+              No models match these filters.
+            </EmptyState>
           ) : (
-            <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-              {results.map((m) => (
-                <ModelCard key={m.id} m={m} />
-              ))}
-            </div>
+            <ModelList models={results} />
           )}
         </div>
       </div>

@@ -32,6 +32,18 @@ import {
   GROQ_SOURCE_RATELIMITS_URL,
   type GroqModel,
 } from "./groq";
+import {
+  SambaNovaCollector,
+  SAMBANOVA_PROVIDER_ID,
+  SAMBANOVA_CATALOG_SNAPSHOT,
+  SAMBANOVA_MODELS_DOC_URL,
+  SAMBANOVA_RATE_LIMITS_URL,
+  SAMBANOVA_SNAPSHOT_DATE,
+  SAMBANOVA_SOURCE_MODELS_ID,
+  SAMBANOVA_SOURCE_API_ID,
+  SAMBANOVA_SOURCE_RATELIMITS_ID,
+  type SambaNovaModel,
+} from "./sambanova";
 import { DbCollectorSink } from "./dbSink";
 import type { FetchLike, FetchOptions } from "./openrouter";
 
@@ -176,7 +188,7 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
     .prepare(
       "SELECT models_discovered FROM collector_runs WHERE collector = ? AND status IN ('success','partial') ORDER BY started_at DESC LIMIT 1"
     )
-    .get(OPENROUTER_PROVIDER_ID) as any;
+    .get(OPENROUTER_PROVIDER_ID);
   const prevCount = prevRun ? Number(prevRun.models_discovered) : 0;
   const SUSPICIOUS = prevCount > 20 && rawModels.length < prevCount * 0.5;
   if (SUSPICIOUS) {
@@ -209,7 +221,7 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
     return report;
   }
 
-  const normalized: NormalizedModel[] = [];
+  const normalized: NormalizedModel<OpenRouterModel>[] = [];
   for (const raw of rawModels) {
     try {
       if (!raw || !raw.id) {
@@ -230,16 +242,17 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
 
   const db = getDb();
   const currentActive = db
-    .prepare("SELECT * FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
-    .all(OPENROUTER_PROVIDER_ID, "live_collector") as any[];
+    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
+    .all(OPENROUTER_PROVIDER_ID, "live_collector")
+    .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
   for (const n of freeModels) {
     const m = n.model;
     const a = n.availability!;
     try {
       if (dryRun) {
-        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id) as any;
-        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id) as any;
+        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
+        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id);
         if (!existingModel) report.newModels.push(m.id);
         else {
           report.existingModels++;
@@ -292,19 +305,19 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
     }
   }
 
-  for (const cur of currentActive) {
-    if (newFreeAvailIds.has(cur.id)) continue;
-    const extId = externalIdFromAvailId(cur.id);
+  for (const currentId of currentActive) {
+    if (newFreeAvailIds.has(currentId)) continue;
+    const extId = externalIdFromAvailId(currentId);
     const becamePaid = catalogExternalIds.has(extId);
     const reason = becamePaid
       ? "Model is still listed by OpenRouter but is no longer free (pricing > 0)."
       : "Model no longer present in the OpenRouter live catalog.";
     if (dryRun) {
-      report.removedFreeRoutes.push(cur.id);
+      report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(cur.id, reason, OPENROUTER_SOURCE_URL);
+      const removed = sink.markRemoved(currentId, reason, OPENROUTER_SOURCE_URL);
       if (removed) {
-        report.removedFreeRoutes.push(cur.id);
+        report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;
       }
     }
@@ -390,13 +403,13 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   try {
     apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY;
     if (apiKey) {
-      const fetchOpts: FetchOptions = {
+      const fetchOpts = {
         timeoutMs: opts.timeoutMs ?? 15_000,
         maxRetries: opts.maxRetries ?? 3,
         fetchImpl: opts.fetchImpl,
         signal: opts.signal,
         apiKey,
-      } as FetchOptions;
+      };
       rawModels = await collector.fetchCatalog(fetchOpts);
     } else {
       report.warnings.push(
@@ -439,7 +452,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     .prepare(
       "SELECT models_discovered FROM collector_runs WHERE collector = ? AND status IN ('success','partial') ORDER BY started_at DESC LIMIT 1"
     )
-    .get(GEMINI_PROVIDER_ID) as any;
+    .get(GEMINI_PROVIDER_ID);
   const prevCount = prevRun ? Number(prevRun.models_discovered) : 0;
   const SUSPICIOUS = prevCount > 20 && rawModels.length < prevCount * 0.5;
   if (SUSPICIOUS) {
@@ -474,7 +487,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   const isFrozen = !apiKey;
 
-  const normalized: NormalizedModel[] = [];
+  const normalized: NormalizedModel<GeminiModel>[] = [];
   for (const raw of rawModels) {
     try {
       if (!raw || !raw.name) {
@@ -495,8 +508,9 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   const db = getDb();
   const currentActive = db
-    .prepare("SELECT * FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
-    .all(GEMINI_PROVIDER_ID, "live_collector") as any[];
+    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
+    .all(GEMINI_PROVIDER_ID, "live_collector")
+    .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
   // Gemini sources are created up-front so every imported route links to all
   // of them (catalog, pricing, rate-limits, billing).
@@ -509,8 +523,8 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     const a = n.availability!;
     try {
       if (dryRun) {
-        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id) as any;
-        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id) as any;
+        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
+        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id);
         if (!existingModel) report.newModels.push(m.id);
         else {
           report.existingModels++;
@@ -565,19 +579,19 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     }
   }
 
-  for (const cur of currentActive) {
-    if (newFreeAvailIds.has(cur.id)) continue;
-    const extId = externalIdFromGeminiAvailId(cur.id);
+  for (const currentId of currentActive) {
+    if (newFreeAvailIds.has(currentId)) continue;
+    const extId = externalIdFromGeminiAvailId(currentId);
     const becamePaid = catalogExternalIds.has(extId);
     const reason = becamePaid
       ? "Model is still listed by Google but is no longer free (now paid-only)."
       : "Model no longer present in the Gemini live catalog.";
     if (dryRun) {
-      report.removedFreeRoutes.push(cur.id);
+      report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(cur.id, reason, GEMINI_SOURCE_CATALOG_URL);
+      const removed = sink.markRemoved(currentId, reason, GEMINI_SOURCE_CATALOG_URL);
       if (removed) {
-        report.removedFreeRoutes.push(cur.id);
+        report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;
       }
     }
@@ -715,7 +729,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     .prepare(
       "SELECT models_discovered FROM collector_runs WHERE collector = ? AND status IN ('success','partial') ORDER BY started_at DESC LIMIT 1"
     )
-    .get(GROQ_PROVIDER_ID) as any;
+    .get(GROQ_PROVIDER_ID);
   const prevCount = prevRun ? Number(prevRun.models_discovered) : 0;
   const SUSPICIOUS = prevCount > 20 && rawModels.length < prevCount * 0.5;
   if (SUSPICIOUS) {
@@ -748,7 +762,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     return report;
   }
 
-  const normalized: NormalizedModel[] = [];
+  const normalized: NormalizedModel<GroqModel>[] = [];
   for (const raw of rawModels) {
     try {
       if (!raw || !raw.name) {
@@ -769,8 +783,9 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
 
   const db = getDb();
   const currentActive = db
-    .prepare("SELECT * FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
-    .all(GROQ_PROVIDER_ID, "live_collector") as any[];
+    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
+    .all(GROQ_PROVIDER_ID, "live_collector")
+    .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
   // Groq sources are created up-front so every imported route links to all of
   // them (models, pricing, rate-limits).
@@ -783,8 +798,8 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     const a = n.availability!;
     try {
       if (dryRun) {
-        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id) as any;
-        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id) as any;
+        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
+        const existingAvail = db.prepare("SELECT * FROM availability WHERE id = ?").get(a.id);
         if (!existingModel) report.newModels.push(m.id);
         else {
           report.existingModels++;
@@ -841,19 +856,19 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     }
   }
 
-  for (const cur of currentActive) {
-    if (newFreeAvailIds.has(cur.id)) continue;
-    const extId = externalIdFromGroqAvailId(cur.id);
+  for (const currentId of currentActive) {
+    if (newFreeAvailIds.has(currentId)) continue;
+    const extId = externalIdFromGroqAvailId(currentId);
     const becamePaid = catalogExternalIds.has(extId);
     const reason = becamePaid
       ? "Model is still listed by Groq but is no longer free (now paid-only)."
       : "Model no longer present in the Groq catalog.";
     if (dryRun) {
-      report.removedFreeRoutes.push(cur.id);
+      report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(cur.id, reason, GROQ_SOURCE_MODELS_URL);
+      const removed = sink.markRemoved(currentId, reason, GROQ_SOURCE_MODELS_URL);
       if (removed) {
-        report.removedFreeRoutes.push(cur.id);
+        report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;
       }
     }
@@ -888,6 +903,317 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
   return report;
 }
 
+const SAMBANOVA_SUFFIX = `__${SAMBANOVA_PROVIDER_ID}`;
+function externalIdFromSambaNovaAvailId(availabilityId: string): string {
+  return availabilityId.endsWith(SAMBANOVA_SUFFIX)
+    ? availabilityId.slice(0, -SAMBANOVA_SUFFIX.length)
+    : availabilityId;
+}
+
+/**
+ * Run the SambaNova collector. Free eligibility and quotas are fetched from the
+ * official Free Tier table and intersected with the authenticated model catalog.
+ * Without a key, an explicitly warned frozen official-doc snapshot is used.
+ * A live-source failure records a failed run and leaves model/route data intact.
+ */
+export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<CollectorRunReport> {
+  const now = opts.now ?? new Date();
+  const startedAt = now.toISOString();
+  const dryRun = !!opts.dryRun;
+  const sink = new DbCollectorSink(now);
+  const collector = new SambaNovaCollector();
+
+  const report: CollectorRunReport = {
+    dryRun,
+    status: "success",
+    startedAt,
+    finishedAt: startedAt,
+    collector: SAMBANOVA_PROVIDER_ID,
+    modelsDiscovered: 0,
+    freeModels: 0,
+    newModels: [],
+    existingModels: 0,
+    changedModels: [],
+    newFreeRoutes: [],
+    changedFreeRoutes: [],
+    reactivatedFreeRoutes: [],
+    removedFreeRoutes: [],
+    errors: [],
+    warnings: [],
+    errorMessage: null,
+    modelsAdded: 0,
+    modelsChanged: 0,
+    modelsRemoved: 0,
+    freeRoutesAdded: 0,
+    freeRoutesRemoved: 0,
+  };
+
+  let rawModels: SambaNovaModel[];
+  const apiKey = opts.apiKey ?? process.env.SAMBANOVA_API_KEY;
+  try {
+    if (apiKey) {
+      await collector.prepareLive(apiKey, {
+        timeoutMs: opts.timeoutMs ?? 15_000,
+        maxRetries: opts.maxRetries ?? 3,
+        fetchImpl: opts.fetchImpl,
+        signal: opts.signal,
+      });
+      report.warnings.push(
+        "Live discovery used the authenticated /v1/models catalog and official Free Tier table. " +
+          "The configured key is assumed to belong to a no-payment-method Free Tier account; SambaNova does not expose the account tier in the catalog.",
+      );
+      rawModels = collector.getCatalogModels();
+    } else {
+      report.warnings.push(
+        `No SAMBANOVA_API_KEY set — using the bundled official model snapshot from ${SAMBANOVA_SNAPSHOT_DATE}; catalog discovery is not live.`,
+      );
+      rawModels = SAMBANOVA_CATALOG_SNAPSHOT;
+    }
+  } catch (error) {
+    report.status = "failed";
+    report.errorMessage = error instanceof Error ? error.message : String(error);
+    report.errors.push(report.errorMessage);
+    report.finishedAt = new Date().toISOString();
+    if (!dryRun) {
+      sink.recordRun({
+        id: uid("run"),
+        collector: SAMBANOVA_PROVIDER_ID,
+        startedAt,
+        finishedAt: report.finishedAt,
+        status: "failed",
+        dryRun,
+        modelsDiscovered: 0,
+        freeModels: 0,
+        modelsAdded: 0,
+        modelsChanged: 0,
+        modelsRemoved: 0,
+        freeRoutesAdded: 0,
+        freeRoutesRemoved: 0,
+        errorCount: report.errors.length,
+        warningCount: report.warnings.length,
+        errorMessage: report.errorMessage,
+        summary: JSON.stringify(report, null, 2),
+      });
+    }
+    return report;
+  }
+
+  report.modelsDiscovered = rawModels.length;
+  const previousRun = getDb()
+    .prepare(
+      "SELECT models_discovered FROM collector_runs WHERE collector = ? AND status IN ('success','partial') ORDER BY started_at DESC LIMIT 1",
+    )
+    .get(SAMBANOVA_PROVIDER_ID);
+  const previousCount = previousRun ? Number(previousRun.models_discovered) : 0;
+  if (previousCount > 2 && rawModels.length < previousCount * 0.5) {
+    const message =
+      `Catalog returned only ${rawModels.length} models, far below the previous run's ${previousCount}. ` +
+      "Treating it as partial/truncated and refusing to mutate existing data.";
+    report.status = "failed";
+    report.warnings.push(message);
+    report.errorMessage = message;
+    report.finishedAt = new Date().toISOString();
+    if (!dryRun) {
+      sink.recordRun({
+        id: uid("run"),
+        collector: SAMBANOVA_PROVIDER_ID,
+        startedAt,
+        finishedAt: report.finishedAt,
+        status: "failed",
+        dryRun,
+        modelsDiscovered: report.modelsDiscovered,
+        freeModels: 0,
+        modelsAdded: 0,
+        modelsChanged: 0,
+        modelsRemoved: 0,
+        freeRoutesAdded: 0,
+        freeRoutesRemoved: 0,
+        errorCount: report.errors.length,
+        warningCount: report.warnings.length,
+        errorMessage: report.errorMessage,
+        summary: JSON.stringify(report, null, 2),
+      });
+    }
+    return report;
+  }
+
+  const normalized: NormalizedModel<SambaNovaModel>[] = [];
+  for (const raw of rawModels) {
+    try {
+      normalized.push(collector.normalizeRecord(raw));
+    } catch (error) {
+      report.errors.push(
+        `Normalize failed for ${raw?.id ?? "?"}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const freeModels = normalized.filter((model) => model.isFree);
+  report.freeModels = freeModels.length;
+  if (freeModels.length === 0) {
+    const message = "The current catalog and Free Tier table have no models in common; refusing to remove existing routes.";
+    report.status = "failed";
+    report.warnings.push(message);
+    report.errorMessage = message;
+    report.finishedAt = new Date().toISOString();
+    if (!dryRun) {
+      sink.recordRun({
+        id: uid("run"),
+        collector: SAMBANOVA_PROVIDER_ID,
+        startedAt,
+        finishedAt: report.finishedAt,
+        status: "failed",
+        dryRun,
+        modelsDiscovered: report.modelsDiscovered,
+        freeModels: 0,
+        modelsAdded: 0,
+        modelsChanged: 0,
+        modelsRemoved: 0,
+        freeRoutesAdded: 0,
+        freeRoutesRemoved: 0,
+        errorCount: report.errors.length,
+        warningCount: report.warnings.length,
+        errorMessage: report.errorMessage,
+        summary: JSON.stringify(report, null, 2),
+      });
+    }
+    return report;
+  }
+
+  const catalogExternalIds = new Set(normalized.map((model) => model.model.id));
+  const newFreeAvailabilityIds = new Set(freeModels.map((model) => model.availability!.id));
+  const db = getDb();
+  const activeRows = db
+    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
+    .all(SAMBANOVA_PROVIDER_ID, "live_collector");
+  const currentActiveIds = activeRows.flatMap((row) =>
+    typeof row.id === "string" ? [row.id] : [],
+  );
+
+  const [modelsSource, apiSource, rateLimitsSource] = !dryRun
+    ? sink.ensureSambaNovaSources()
+    : [SAMBANOVA_SOURCE_MODELS_ID, SAMBANOVA_SOURCE_API_ID, SAMBANOVA_SOURCE_RATELIMITS_ID];
+
+  for (const normalizedModel of freeModels) {
+    const model = normalizedModel.model;
+    const availability = normalizedModel.availability!;
+    try {
+      if (dryRun) {
+        const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(model.id);
+        const existingAvailability = db.prepare("SELECT * FROM availability WHERE id = ?").get(availability.id);
+        if (!existingModel) {
+          report.newModels.push(model.id);
+        } else {
+          report.existingModels++;
+          const changed =
+            String(existingModel.name ?? "") !== String(model.name ?? "") ||
+            String(existingModel.context_window ?? "") !== String(model.contextWindow ?? "") ||
+            String(existingModel.max_output_tokens ?? "") !== String(model.maxOutputTokens ?? "") ||
+            String(existingModel.input_modalities ?? "") !== JSON.stringify(model.inputModalities);
+          if (changed) report.changedModels.push({ id: model.id, fields: ["model metadata"] });
+        }
+
+        if (!existingAvailability) {
+          report.newFreeRoutes.push(availability.id);
+        } else if (existingAvailability.is_active !== 1) {
+          report.reactivatedFreeRoutes.push(availability.id);
+        } else {
+          const changed =
+            existingAvailability.access_type !== availability.accessType ||
+            String(existingAvailability.free_quota_value ?? "") !== String(availability.freeQuotaValue ?? "") ||
+            String(existingAvailability.free_quota_unit ?? "") !== String(availability.freeQuotaUnit ?? "") ||
+            String(existingAvailability.free_quota_period ?? "") !== String(availability.freeQuotaPeriod ?? "") ||
+            String(existingAvailability.rate_limit_rpm ?? "") !== String(availability.rateLimitRpm ?? "") ||
+            String(existingAvailability.daily_limit ?? "") !== String(availability.dailyLimit ?? "") ||
+            String(existingAvailability.requires_payment_method ?? "") !== String(availability.requiresPaymentMethod ?? "");
+          if (changed) report.changedFreeRoutes.push({ id: availability.id, fields: ["access/quotas"] });
+        }
+      } else {
+        const modelResult = sink.upsertModelRow(model, {
+          sourceUrl: SAMBANOVA_MODELS_DOC_URL,
+          sourceNotes: "Model metadata refreshed from SambaNova's authenticated catalog and official model documentation.",
+        });
+        if (modelResult.added) {
+          report.newModels.push(model.id);
+          report.modelsAdded++;
+        } else if (modelResult.changed) {
+          report.changedModels.push({ id: model.id, fields: modelResult.changedFields });
+          report.modelsChanged++;
+        } else {
+          report.existingModels++;
+        }
+
+        const availabilityResult = sink.upsertAvailabilityRow(availability, rateLimitsSource);
+        if (availabilityResult.added) {
+          report.newFreeRoutes.push(availability.id);
+          report.freeRoutesAdded++;
+        } else if (availabilityResult.reactivated) {
+          report.reactivatedFreeRoutes.push(availability.id);
+          report.freeRoutesAdded++;
+        } else if (availabilityResult.changed) {
+          report.changedFreeRoutes.push({ id: availability.id, fields: ["access/quotas"] });
+          report.modelsChanged++;
+        }
+        sink.linkSources(availability.id, [modelsSource, apiSource, rateLimitsSource]);
+      }
+    } catch (error) {
+      report.errors.push(
+        `Write failed for ${model.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  for (const availabilityId of currentActiveIds) {
+    if (newFreeAvailabilityIds.has(availabilityId)) continue;
+    const externalId = externalIdFromSambaNovaAvailId(availabilityId);
+    const isStillInCatalog = catalogExternalIds.has(externalId);
+    const reason = isStillInCatalog
+      ? "Model remains in SambaNova's catalog but is no longer listed in the official Free Tier table; it is not classified as paid."
+      : "Model is no longer present in the authenticated SambaNova catalog for the configured Free Tier account.";
+    if (dryRun) {
+      report.removedFreeRoutes.push(availabilityId);
+    } else {
+      const removed = sink.markRemoved(
+        availabilityId,
+        reason,
+        isStillInCatalog ? SAMBANOVA_RATE_LIMITS_URL : SAMBANOVA_MODELS_DOC_URL,
+      );
+      if (removed) {
+        report.removedFreeRoutes.push(availabilityId);
+        report.freeRoutesRemoved++;
+      }
+    }
+  }
+
+  report.finishedAt = new Date().toISOString();
+  if (report.errors.length > 0 && report.status === "success") report.status = "partial";
+
+  if (!dryRun) {
+    sink.ensureSambaNovaProvider();
+    sink.recordRun({
+      id: uid("run"),
+      collector: SAMBANOVA_PROVIDER_ID,
+      startedAt,
+      finishedAt: report.finishedAt,
+      status: report.status,
+      dryRun: false,
+      modelsDiscovered: report.modelsDiscovered,
+      freeModels: report.freeModels,
+      modelsAdded: report.modelsAdded,
+      modelsChanged: report.modelsChanged,
+      modelsRemoved: report.modelsRemoved,
+      freeRoutesAdded: report.freeRoutesAdded,
+      freeRoutesRemoved: report.freeRoutesRemoved,
+      errorCount: report.errors.length,
+      warningCount: report.warnings.length,
+      errorMessage: report.errorMessage,
+      summary: JSON.stringify(report, null, 2),
+    });
+  }
+
+  return report;
+}
+
 /** Human-readable one-line-per-section summary for CLI / logs. */
 export function formatRunReport(report: CollectorRunReport): string {
   const display =
@@ -895,9 +1221,11 @@ export function formatRunReport(report: CollectorRunReport): string {
       ? "OpenRouter"
       : report.collector === GEMINI_PROVIDER_ID
         ? "Gemini"
-        : report.collector === GROQ_PROVIDER_ID
-          ? "Groq"
-          : report.collector;
+      : report.collector === GROQ_PROVIDER_ID
+        ? "Groq"
+        : report.collector === SAMBANOVA_PROVIDER_ID
+          ? "SambaNova"
+        : report.collector;
   const lines: string[] = [];
   lines.push(`${display} collector run — ${report.dryRun ? "DRY RUN" : "LIVE"} — status: ${report.status}`);
   lines.push(`  models discovered : ${report.modelsDiscovered}`);

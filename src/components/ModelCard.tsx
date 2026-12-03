@@ -1,81 +1,112 @@
 import Link from "next/link";
 import type { ModelView } from "@/lib/queries";
-import { AccessBadge, ConfidenceBadge, FreshnessBadge, OpenBadge, StatusPill } from "./ui";
-import { formatNumber, daysAgo, COLLECTION_MODE_LABELS } from "@/lib/format";
+import { AccessBadge, Caps, ConfidenceBadge, FreshnessBadge, OpenBadge, StatusIcon, StatusPill } from "./ui";
+import { formatNumber } from "@/lib/format";
 
+const GRID = "md:grid md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_64px_64px_minmax(0,1.1fr)] md:gap-4 md:items-center";
+
+/** Column header for a list of ModelCard rows (md+ only). */
+export function ModelListHeader() {
+  return (
+    <div className={`hidden ${GRID} px-4 py-2 border-b border-[var(--border-strong)] eyebrow !text-[10.5px]`}>
+      <span>Model</span>
+      <span>Free access</span>
+      <span>Capabilities</span>
+      <span className="text-right">Context</span>
+      <span className="text-right">Routes</span>
+      <span>Trust</span>
+    </div>
+  );
+}
+
+/** A list of models presented as a ruled ledger. */
+export function ModelList({ models, header = true }: { models: ModelView[]; header?: boolean }) {
+  return (
+    <div className="sheet overflow-hidden">
+      {header && <ModelListHeader />}
+      <ul className="ruled">
+        {models.map((m) => (
+          <li key={m.id}>
+            <ModelCard m={m} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * One model as a ledger row. Stacks on small screens; aligns to the
+ * ModelListHeader columns from md up.
+ */
 export function ModelCard({ m }: { m: ModelView }) {
   const accessTypes = Array.from(new Set(m.routes.map((r) => r.availability.accessType)));
   const best = m.routes[0];
   const hasFrozen = m.routes.some((r) => r.availability.collectionMode === "frozen");
   const hasSeed = m.routes.some((r) => r.availability.collectionMode === "seed");
   const hasLive = m.routes.some((r) => r.availability.collectionMode === "live");
-  
-  function collectionModeLabel(): string {
-    if (hasLive) return COLLECTION_MODE_LABELS.live;
-    if (hasFrozen) return COLLECTION_MODE_LABELS.frozen;
-    return COLLECTION_MODE_LABELS.seed;
-  }
-  
+
   function qualityText(): string {
     if (hasLive && (hasFrozen || hasSeed)) return "Mixed: live and non-live data";
     if (hasFrozen) return "Frozen collector fallback — not currently live-verified.";
     if (hasSeed) return "Based on demo/seed data — not live-verified.";
     return "";
   }
-  
+
+  const status = m.bestStatus ?? "unknown";
+
   return (
-    <Link href={`/models/${m.id}`} className="card card-hover p-4 flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
+    <Link href={`/models/${m.id}`} className={`row-link block px-4 py-3 ${GRID}`}>
+      {/* Identity */}
+      <div className="min-w-0 flex items-start gap-2.5">
+        <span className="mt-[6px]">
+          <StatusIcon status={status} />
+        </span>
         <div className="min-w-0">
-          <div className="font-semibold text-[15px] truncate">{m.name}</div>
-          <div className="text-[12.5px] text-[var(--fg-dim)] truncate">
-            {m.family}
-            {m.version ? ` · ${m.version}` : ""} · {best ? best.provider.name : m.providerId}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-[14.5px] truncate">{m.name}</span>
+            <OpenBadge open={m.isOpenSource} />
           </div>
-        </div>
-        <div className="text-right shrink-0">
-          <StatusPill status={m.bestStatus ?? "unknown"} />
+          <div className="text-[12px] text-[var(--fg-dim)] truncate">
+            {[m.family, m.version, best ? best.provider.name : m.providerId].filter(Boolean).join(" · ")}
+          </div>
+          {(hasFrozen || hasSeed) && <div className="text-[11px] text-[var(--fg-mute)] mt-0.5">{qualityText()}</div>}
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
+      {/* Access */}
+      <div className="flex flex-wrap gap-1 mt-2 md:mt-0 pl-[19px] md:pl-0">
         {accessTypes.slice(0, 3).map((a) => (
           <AccessBadge key={a} type={a} short />
         ))}
-        <OpenBadge open={m.isOpenSource} />
-        {m.codingCapability ? (
-          <span className="chip" style={{ color: "#34d399", borderColor: "#1f5e47", background: "#0e1f18" }}>
-            CODING {m.codingCapability}/5
-          </span>
-        ) : null}
-        {m.visionSupport && (
-          <span className="chip" style={{ color: "#22d3ee", borderColor: "#1d4e57", background: "#08222a" }}>VISION</span>
-        )}
-        {m.reasoningSupport && (
-          <span className="chip" style={{ color: "#c084fc", borderColor: "#4a2e6b", background: "#1a1024" }}>REASON</span>
-        )}
-        {m.toolCalling && (
-          <span className="chip" style={{ color: "#9aa1b0", borderColor: "#2f3340", background: "#111319" }}>TOOLS</span>
-        )}
+        {accessTypes.length > 3 && <span className="mono text-[11px] text-[var(--fg-mute)] self-center">+{accessTypes.length - 3}</span>}
       </div>
 
-      <div className="flex items-center justify-between text-[12px] text-[var(--fg-dim)] border-t border-[var(--border)] pt-2.5">
-        <div className="flex items-center gap-3">
-          <span title="Context window">{formatNumber(m.contextWindow)} ctx</span>
-          <span title="Free access routes" className="text-[var(--accent)]">
-            {m.freeRouteCount} free {m.freeRouteCount === 1 ? "route" : "routes"}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <FreshnessBadge tier={m.bestFreshness} />
-          <ConfidenceBadge conf={m.bestConfidence} />
-        </div>
+      {/* Capabilities */}
+      <div className="mt-1.5 md:mt-0 pl-[19px] md:pl-0">
+        <Caps coding={m.codingCapability} vision={m.visionSupport} reasoning={m.reasoningSupport} tools={m.toolCalling} />
       </div>
-      {(hasFrozen || hasSeed) && (
-        <div className="text-[11px] text-[var(--fg-mute)]">
-          {qualityText()}
-        </div>
-      )}
+
+      {/* Numbers: inline on mobile, columns on md+ */}
+      <div className="hidden md:block num text-[12.5px] text-right" title="Context window">
+        {formatNumber(m.contextWindow)}
+      </div>
+      <div className="hidden md:block num text-[12.5px] text-right" title="Free access routes">
+        {m.freeRouteCount}
+      </div>
+      <div className="md:hidden flex gap-4 mt-1.5 pl-[19px] num text-[11.5px] text-[var(--fg-dim)]">
+        <span>{formatNumber(m.contextWindow)} ctx</span>
+        <span>
+          {m.freeRouteCount} free {m.freeRouteCount === 1 ? "route" : "routes"}
+        </span>
+      </div>
+
+      {/* Trust */}
+      <div className="flex flex-wrap md:flex-col gap-x-3 gap-y-0.5 mt-1.5 md:mt-0 pl-[19px] md:pl-0">
+        <StatusPill status={status} />
+        <FreshnessBadge tier={m.bestFreshness} />
+        <ConfidenceBadge conf={m.bestConfidence} />
+      </div>
     </Link>
   );
 }

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/api-error";
+import { withRequestLogging } from "@/lib/server-logger";
 import { runOpenRouterCollector } from "@/lib/collectors/run";
 import { getLastCollectorRuns } from "@/lib/queries";
 import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
@@ -25,7 +27,7 @@ function validateSameOrigin(req: NextRequest): boolean {
   );
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withRequestLogging("/api/admin/collect/openrouter", async (req: NextRequest) => {
   const username = await verifyBasicAuth(req.headers.get("authorization"));
   if (!username) {
     return unauthorizedResponse();
@@ -43,17 +45,14 @@ export async function POST(req: NextRequest) {
     const report = await runOpenRouterCollector({ dryRun });
     return NextResponse.json({ ok: report.status !== "failed", report });
   } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return apiErrorResponse(req, err, "Failed to run OpenRouter collector", { ok: false });
   }
-}
+});
 
-export async function GET(req: NextRequest) {
+export const GET = withRequestLogging("/api/admin/collect/openrouter", async (req: NextRequest) => {
   const username = await verifyBasicAuth(req.headers.get("authorization"));
   if (!username) {
     return unauthorizedResponse();
   }
   return NextResponse.json({ runs: getLastCollectorRuns(20) });
-}
+});

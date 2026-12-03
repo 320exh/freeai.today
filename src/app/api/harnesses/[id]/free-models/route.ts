@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/api-error";
+import { withRequestLogging } from "@/lib/server-logger";
 import { getHarness, getHarnessCompat, getModel, getProvider, classifyFreshness } from "@/lib/queries";
 import { getAvailability } from "@/lib/queries";
+import { withPublicApiCache } from "@/lib/public-api-cache";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    return params.then(({ id }) => {
+export const GET = withRequestLogging(
+  "/api/harnesses/[id]/free-models",
+  (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  return params
+    .then(({ id }) => {
       const h = getHarness(id);
       if (!h) return NextResponse.json({ error: "Harness not found" }, { status: 404 });
       const hc = getHarnessCompat({ harnessId: id }).filter((c) => c.freeStatus === "free");
@@ -37,9 +42,11 @@ export function GET(_req: Request, { params }: { params: Promise<{ id: string }>
           };
         })
         .filter(Boolean);
-      return NextResponse.json({ harness: h.name, count: models.length, freeModels: models });
-    });
-  } catch (err) {
-    return NextResponse.json({ error: "Failed to load harness models", detail: String(err) }, { status: 500 });
-  }
-}
+      return withPublicApiCache(
+        req,
+        NextResponse.json({ harness: h.name, count: models.length, freeModels: models }),
+      );
+    })
+    .catch((err) => apiErrorResponse(req, err, "Failed to load harness models"));
+  },
+);

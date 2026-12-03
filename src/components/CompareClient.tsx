@@ -1,42 +1,11 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
-
-interface Route {
-  providerName: string;
-  accessType: string;
-  status: string;
-  dailyLimit: number | null;
-  freeQuotaValue: number | null;
-  freeQuotaUnit: string | null;
-  freeQuotaPeriod: string | null;
-  rateLimitRpm: number | null;
-  requiresPaymentMethod: boolean;
-  requiresApiKey: boolean;
-  apiFormat: string | null;
-  lastVerifiedAt: string | null;
-}
-interface ApiModel {
-  id: string;
-  name: string;
-  family: string | null;
-  providerId: string;
-  contextWindow: number | null;
-  codingCapability: number | null;
-  visionSupport: boolean;
-  reasoningSupport: boolean;
-  toolCalling: boolean;
-  structuredOutput: boolean;
-  isOpenSource: boolean;
-  bestAccessType: string | null;
-  bestStatus: string | null;
-  bestConfidence: string;
-  noPaymentMethod: boolean;
-  harnessCount: number;
-  freeRouteCount: number;
-  routes: Route[];
-}
+import { useSearchParams } from "next/navigation";
+import type { CompareModel } from "@/lib/compare";
+import { MAX_COMPARE_MODELS, parseCompareIds } from "@/lib/compare-selection";
+import { PageHeader } from "./ui";
 
 const ACCESS_LABEL: Record<string, string> = {
   completely_free: "Completely Free",
@@ -61,24 +30,35 @@ function daysAgo(iso: string | null) {
   return `${days}d ago`;
 }
 
-export function CompareClient() {
-  const [models, setModels] = useState<ApiModel[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<string[]>([]);
+export function CompareClient({ models, totalModels }: { models: CompareModel[]; totalModels: number }) {
+  const searchParams = useSearchParams();
+  const selected = useMemo(
+    () => parseCompareIds(searchParams.get("ids"), models),
+    [models, searchParams],
+  );
   const [q, setQ] = useState("");
 
+  const updateUrl = useCallback((ids: string[]) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (ids.length > 0) params.set("ids", ids.join(","));
+    else params.delete("ids");
+
+    const query = params.toString();
+    const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) window.history.replaceState(null, "", nextUrl);
+  }, [searchParams]);
+
   useEffect(() => {
-    fetch("/api/models/free")
-      .then((r) => r.json())
-      .then((d) => {
-        setModels(d.models ?? []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  }, []);
+    updateUrl(selected);
+  }, [selected, updateUrl]);
 
   const toggle = (id: string) => {
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length >= 6 ? s : [...s, id]));
+    if (!selected.includes(id) && selected.length >= MAX_COMPARE_MODELS) return;
+    const next = selected.includes(id)
+      ? selected.filter((selectedId) => selectedId !== id)
+      : [...selected, id];
+    updateUrl(next);
   };
 
   const chosen = useMemo(() => models.filter((m) => selected.includes(m.id)), [models, selected]);
@@ -87,7 +67,7 @@ export function CompareClient() {
     [models, q]
   );
 
-  const rows: { label: string; get: (m: ApiModel) => React.ReactNode }[] = [
+  const rows: { label: string; get: (m: CompareModel) => React.ReactNode }[] = [
     { label: "Provider", get: (m) => m.providerId },
     { label: "Free access", get: (m) => (m.bestAccessType ? ACCESS_LABEL[m.bestAccessType] : "—") },
     { label: "Free routes", get: (m) => m.freeRouteCount },
@@ -108,59 +88,84 @@ export function CompareClient() {
   ];
 
   return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Compare Models</h1>
-        <p className="text-[var(--fg-dim)] text-[13.5px]">Select up to 6 models to compare free-access properties side by side.</p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Side by side"
+        title="Compare Models"
+        lede="Select up to 6 models to compare free-access properties side by side."
+      />
 
-      <div className="grid lg:grid-cols-[280px_1fr] gap-5 items-start">
-        <div className="card p-3 flex flex-col gap-2 sticky top-[112px]">
-          <input className="input" placeholder="Filter models…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <div className="text-[11px] text-[var(--fg-mute)]">{selected.length}/6 selected</div>
-          <div className="flex flex-col gap-1 max-h-[60vh] overflow-y-auto scrollbar-thin">
-            {loading ? (
-              <div className="text-[var(--fg-dim)] text-[13px] p-2">Loading…</div>
-            ) : (
-              filtered.map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => toggle(m.id)}
-                  className="flex items-center gap-2 p-2 rounded-md text-left text-[13px] hover:bg-[var(--bg-elev2)]"
-                  style={selected.includes(m.id) ? { background: "var(--bg-elev2)" } : undefined}
-                >
-                  <span className="w-4 h-4 rounded border flex items-center justify-center text-[11px]" style={{ borderColor: selected.includes(m.id) ? "var(--accent)" : "var(--border-strong)", color: "var(--accent)" }}>
-                    {selected.includes(m.id) ? "✓" : ""}
-                  </span>
-                  <span className="truncate">{m.name}</span>
+      <div className="grid lg:grid-cols-[290px_minmax(0,1fr)] gap-6 items-start">
+        <div className="sheet flex flex-col lg:sticky lg:top-[calc(var(--header-h)+16px)]">
+          <div className="p-3 flex flex-col gap-2 border-b border-[var(--border)]">
+            <label htmlFor="compare-q" className="sr-only">Filter models</label>
+            <input id="compare-q" type="search" className="input w-full" placeholder="Filter models…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="flex items-center justify-between">
+              <span className="eyebrow">
+                <span className="num text-[var(--fg)]">{selected.length}</span>/{MAX_COMPARE_MODELS} selected
+              </span>
+              {selected.length > 0 && (
+                <button type="button" onClick={() => updateUrl([])} className="text-[12px] text-[var(--fg-dim)] hover:text-[var(--fg)] underline underline-offset-2">
+                  Clear
                 </button>
-              ))
+              )}
+            </div>
+            <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+              {selected.length} of {MAX_COMPARE_MODELS} selected
+            </p>
+            <p className="text-[11px] text-[var(--fg-dim)]">
+              {models.length} of {totalModels} free models loaded
+            </p>
+          </div>
+          <div className="flex flex-col p-1.5 max-h-[40vh] lg:max-h-[60vh] overflow-y-auto scrollbar-thin" role="group" aria-label="Models to compare">
+            {filtered.length === 0 ? (
+              <div className="text-[var(--fg-dim)] text-[13px] p-2">No models match “{q}”.</div>
+            ) : (
+              filtered.map((m) => {
+                const on = selected.includes(m.id);
+                const full = !on && selected.length >= MAX_COMPARE_MODELS;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => toggle(m.id)}
+                    aria-pressed={on}
+                    className={`toggle !m-0 !w-full !px-2 ${full ? "opacity-50" : ""}`}
+                    title={full ? "Maximum of 6 models selected" : undefined}
+                  >
+                    <span className="box" aria-hidden />
+                    <span className="truncate">{m.name}</span>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
 
-        <div>
+        <div className="min-w-0">
           {chosen.length === 0 ? (
-            <div className="card p-10 text-center text-[var(--fg-dim)]">Select models from the left to compare.</div>
+            <div className="border border-dashed border-[var(--border-strong)] rounded-[var(--radius)] px-5 py-12 text-center text-[13.5px] text-[var(--fg-dim)]">
+              Select models from the list to compare.
+            </div>
           ) : (
-            <div className="card overflow-x-auto scrollbar-thin">
-              <table className="w-full text-[13px] border-collapse">
+            <div className="sheet table-wrap scrollbar-thin">
+              <table className="data-table">
                 <thead>
                   <tr>
-                    <th className="text-left p-3 sticky left-0 bg-[var(--bg-elev)] font-semibold text-[var(--fg-dim)] min-w-[120px]">Property</th>
+                    <th className="sticky left-0 z-10 min-w-[120px]">Property</th>
                     {chosen.map((m) => (
-                      <th key={m.id} className="text-left p-3 font-semibold border-l border-[var(--border)] min-w-[150px]">
-                        <Link href={`/models/${m.id}`} className="hover:text-[var(--accent)]">{m.name}</Link>
+                      <th key={m.id} className="min-w-[160px] border-l border-[var(--border)] !normal-case !tracking-normal !text-[13px] !font-sans">
+                        <Link href={`/models/${m.id}`} className="link font-semibold !text-[var(--fg)]">{m.name}</Link>
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((row) => (
-                    <tr key={row.label} className="border-t border-[var(--border)]">
-                      <td className="p-3 sticky left-0 bg-[var(--bg-elev)] text-[var(--fg-dim)] text-[12px]">{row.label}</td>
+                    <tr key={row.label}>
+                      <td className="sticky left-0 z-10 bg-[var(--bg-elev)] eyebrow !text-[10.5px] whitespace-nowrap">{row.label}</td>
                       {chosen.map((m) => (
-                        <td key={m.id} className="p-3 border-l border-[var(--border)]">{row.get(m)}</td>
+                        <td key={m.id} className="border-l border-[var(--border)] text-[13px]">{row.get(m)}</td>
                       ))}
                     </tr>
                   ))}

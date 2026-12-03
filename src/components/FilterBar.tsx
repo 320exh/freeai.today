@@ -4,6 +4,7 @@ import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import type { AccessType, Provider, Harness, DataOrigin, CollectionMode } from "@/lib/types";
 import { ACCESS_LABELS } from "@/lib/format";
+import { DEFAULT_EXPIRING_DAYS, parseExpiringDays } from "@/lib/expiring";
 
 const ACCESS_TYPES: AccessType[] = [
   "completely_free",
@@ -61,7 +62,19 @@ const SORTS = [
   { key: "reliability", label: "Reliability" },
 ];
 
-export function FilterBar({ providers, harnesses }: { providers: Provider[]; harnesses: Harness[] }) {
+export function FilterBar({
+  providers,
+  harnesses,
+  resultCount,
+  resultNoun,
+  showExpiring = false,
+}: {
+  providers: Provider[];
+  harnesses: Harness[];
+  resultCount: number;
+  resultNoun: { singular: string; plural: string };
+  showExpiring?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const sp = useSearchParams();
@@ -106,6 +119,7 @@ export function FilterBar({ providers, harnesses }: { providers: Provider[]; har
   function hasBool(key: string) {
     return sp.get(key) === "1";
   }
+  const expiringDays = showExpiring ? parseExpiringDays(sp.get("expiring")) : undefined;
   function reset() {
     router.push(pathname);
   }
@@ -120,183 +134,201 @@ export function FilterBar({ providers, harnesses }: { providers: Provider[]; har
     COLLECTION_MODES.filter((c) => hasCSV("collection_mode", c.key)).length +
     (sp.get("provider") ? 1 : 0) +
     (sp.get("harness") ? 1 : 0) +
-    (sp.get("minctx") ? 1 : 0);
+    (sp.get("minctx") ? 1 : 0) +
+    (expiringDays !== undefined ? 1 : 0);
+
+  const [open, setOpen] = useState(false);
 
   return (
-    <div className="card p-4 flex flex-col gap-3 sticky top-[112px]">
-      <div className="flex gap-2">
-        <input
-          className="input flex-1"
-          placeholder="Search models, providers, families…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") setVal("q", q.trim());
+    <aside
+      aria-label="Filters"
+      className="sheet flex flex-col lg:sticky lg:top-[calc(var(--header-h)+16px)] lg:max-h-[calc(100vh-var(--header-h)-32px)] lg:overflow-y-auto scrollbar-thin"
+    >
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {resultCount} {resultCount === 1 ? resultNoun.singular : resultNoun.plural}{" "}
+        {resultCount === 1 ? "matches" : "match"}
+      </p>
+      <div className="p-3 flex flex-col gap-2 border-b border-[var(--border)]">
+        <form
+          role="search"
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setVal("q", q.trim());
           }}
-        />
-        <button className="btn btn-primary" onClick={() => setVal("q", q.trim())}>
-          Search
-        </button>
-        {activeCount > 0 && (
-          <button className="btn" onClick={reset} title="Clear filters">
-            Clear ({activeCount})
+        >
+          <label htmlFor="filter-q" className="sr-only">Search models, providers, families</label>
+          <input
+            id="filter-q"
+            type="search"
+            className="input flex-1 min-w-0"
+            placeholder="Search models, providers, families…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <button type="submit" className="btn btn-primary">
+            Search
           </button>
-        )}
+        </form>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            className="lg:hidden btn btn-sm"
+            aria-expanded={open}
+            aria-controls="filter-groups"
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open ? "Hide filters" : "Show filters"}
+            {activeCount > 0 && <span className="num text-[11px]">({activeCount})</span>}
+          </button>
+          <span className="hidden lg:inline eyebrow">Filters</span>
+          {activeCount > 0 && (
+            <button type="button" className="text-[12px] text-[var(--fg-dim)] hover:text-[var(--fg)] underline underline-offset-2" onClick={reset} title="Clear filters">
+              Clear all ({activeCount})
+            </button>
+          )}
+        </div>
       </div>
 
-      <FilterRow label="Access">
-        {ACCESS_TYPES.map((a) => (
-          <Toggle key={a} active={hasCSV("access", a)} onClick={() => toggleCSV("access", a)}>
-            {ACCESS_LABELS[a]}
-          </Toggle>
-        ))}
-      </FilterRow>
-
-      <FilterRow label="Capability">
-        {CAPS.map((c) => (
-          <Toggle key={c.key} active={hasBool(c.key)} onClick={() => setBool(c.key, !hasBool(c.key))}>
-            {c.label}
-          </Toggle>
-        ))}
-      </FilterRow>
-
-      <FilterRow label="Requirements">
-        {REQS.map((r) => (
-          <Toggle key={r.key} active={hasBool(r.key)} onClick={() => setBool(r.key, !hasBool(r.key))}>
-            {r.label}
-          </Toggle>
-        ))}
-        <label className="flex items-center gap-1.5 text-[12px] text-[var(--fg-dim)] ml-1">
-          API key
-          <select
-            className="input py-1"
-            value={sp.get("apikey") ?? ""}
-            onChange={(e) => setVal("apikey", e.target.value)}
-          >
-            <option value="">any</option>
-            <option value="1">required</option>
-            <option value="0">not required</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5 text-[12px] text-[var(--fg-dim)]">
-          Min ctx
-          <select
-            className="input py-1"
-            value={sp.get("minctx") ?? ""}
-            onChange={(e) => setVal("minctx", e.target.value)}
-          >
-            <option value="">any</option>
-            <option value="32000">32K</option>
-            <option value="100000">100K</option>
-            <option value="128000">128K</option>
-            <option value="1000000">1M</option>
-          </select>
-        </label>
-      </FilterRow>
-
-      <FilterRow label="Verification">
-        {VERIFIED.map((v) => (
-          <Toggle
-            key={v.key}
-            active={hasCSV("verified", v.key)}
-            onClick={() => toggleCSV("verified", v.key)}
-          >
-            {v.label}
-          </Toggle>
-        ))}
-      </FilterRow>
-
-      <FilterRow label="Data Source">
-        {ORIGINS.map((o) => (
-          <Toggle
-            key={o.key}
-            active={hasCSV("origin", o.key)}
-            onClick={() => toggleCSV("origin", o.key)}
-          >
-            {o.label}
-          </Toggle>
-        ))}
-      </FilterRow>
-
-      <FilterRow label="Collection Mode">
-        {COLLECTION_MODES.map((c) => (
-          <Toggle
-            key={c.key}
-            active={hasCSV("collection_mode", c.key)}
-            onClick={() => toggleCSV("collection_mode", c.key)}
-            title={c.tooltip}
-          >
-            {c.label}
-          </Toggle>
-        ))}
-      </FilterRow>
-
-      <FilterRow label="Provider">
-        <select
-          className="input"
-          value={sp.get("provider") ?? ""}
-          onChange={(e) => setVal("provider", e.target.value)}
-        >
-          <option value="">Any provider</option>
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <span className="text-[var(--fg-mute)] text-[11px]">(single select)</span>
-      </FilterRow>
-
-      <FilterRow label="Harness">
-        <select
-          className="input"
-          value={sp.get("harness") ?? ""}
-          onChange={(e) => setVal("harness", e.target.value)}
-        >
-          <option value="">Any harness</option>
-          {harnesses.map((h) => (
-            <option key={h.id} value={h.id}>
-              {h.name}
-            </option>
-          ))}
-        </select>
-        <label className="flex items-center gap-1.5 text-[12px] text-[var(--fg-dim)] ml-auto">
-          Sort
-          <select className="input py-1" value={sp.get("sort") ?? "relevance"} onChange={(e) => setVal("sort", e.target.value)}>
+      <div id="filter-groups" className={`${open ? "flex" : "hidden"} lg:flex flex-col`}>
+        <FilterRow label="Sort">
+          <select aria-label="Sort" className="input w-full" value={sp.get("sort") ?? "relevance"} onChange={(e) => setVal("sort", e.target.value)}>
             {SORTS.map((s) => (
               <option key={s.key} value={s.key}>
                 {s.label}
               </option>
             ))}
           </select>
-        </label>
-      </FilterRow>
-    </div>
+        </FilterRow>
+
+        <FilterRow label="Access" grid>
+          {ACCESS_TYPES.map((a) => (
+            <Toggle key={a} active={hasCSV("access", a)} onClick={() => toggleCSV("access", a)}>
+              {ACCESS_LABELS[a]}
+            </Toggle>
+          ))}
+        </FilterRow>
+
+        {showExpiring && (
+          <FilterRow label="Offer expiry">
+            <Toggle
+              active={expiringDays !== undefined}
+              onClick={() =>
+                setVal("expiring", expiringDays === undefined ? String(DEFAULT_EXPIRING_DAYS) : "")
+              }
+            >
+              {expiringDays === undefined
+                ? `Ending within ${DEFAULT_EXPIRING_DAYS} days`
+                : `Ending within ${expiringDays} days`}
+            </Toggle>
+          </FilterRow>
+        )}
+
+        <FilterRow label="Capability" grid>
+          {CAPS.map((c) => (
+            <Toggle key={c.key} active={hasBool(c.key)} onClick={() => setBool(c.key, !hasBool(c.key))}>
+              {c.label}
+            </Toggle>
+          ))}
+        </FilterRow>
+
+        <FilterRow label="Requirements">
+          <div className="grid grid-cols-2 gap-x-3">
+            {REQS.map((r) => (
+              <Toggle key={r.key} active={hasBool(r.key)} onClick={() => setBool(r.key, !hasBool(r.key))}>
+                {r.label}
+              </Toggle>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2 mt-1">
+            <label className="field-label">
+              API key
+              <select className="input" value={sp.get("apikey") ?? ""} onChange={(e) => setVal("apikey", e.target.value)}>
+                <option value="">any</option>
+                <option value="1">required</option>
+                <option value="0">not required</option>
+              </select>
+            </label>
+            <label className="field-label">
+              Min context
+              <select className="input" value={sp.get("minctx") ?? ""} onChange={(e) => setVal("minctx", e.target.value)}>
+                <option value="">any</option>
+                <option value="32000">32K</option>
+                <option value="100000">100K</option>
+                <option value="128000">128K</option>
+                <option value="1000000">1M</option>
+              </select>
+            </label>
+          </div>
+        </FilterRow>
+
+        <FilterRow label="Provider & harness">
+          <label className="field-label">
+            <span>Provider <span className="text-[var(--fg-mute)]">(single select)</span></span>
+            <select className="input w-full" value={sp.get("provider") ?? ""} onChange={(e) => setVal("provider", e.target.value)}>
+              <option value="">Any provider</option>
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field-label mt-1">
+            Harness
+            <select className="input w-full" value={sp.get("harness") ?? ""} onChange={(e) => setVal("harness", e.target.value)}>
+              <option value="">Any harness</option>
+              {harnesses.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </FilterRow>
+
+        <FilterRow label="Verification" grid>
+          {VERIFIED.map((v) => (
+            <Toggle key={v.key} active={hasCSV("verified", v.key)} onClick={() => toggleCSV("verified", v.key)}>
+              {v.label}
+            </Toggle>
+          ))}
+        </FilterRow>
+
+        <FilterRow label="Data source" grid>
+          {ORIGINS.map((o) => (
+            <Toggle key={o.key} active={hasCSV("origin", o.key)} onClick={() => toggleCSV("origin", o.key)}>
+              {o.label}
+            </Toggle>
+          ))}
+        </FilterRow>
+
+        <FilterRow label="Collection mode" grid>
+          {COLLECTION_MODES.map((c) => (
+            <Toggle key={c.key} active={hasCSV("collection_mode", c.key)} onClick={() => toggleCSV("collection_mode", c.key)} title={c.tooltip}>
+              {c.label}
+            </Toggle>
+          ))}
+        </FilterRow>
+      </div>
+    </aside>
   );
 }
 
-function FilterRow({ label, children }: { label: string; children: React.ReactNode }) {
+function FilterRow({ label, children, grid = false }: { label: string; children: React.ReactNode; grid?: boolean }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-[10.5px] uppercase tracking-wider text-[var(--fg-mute)] font-semibold">{label}</span>
-      <div className="flex flex-wrap gap-1.5">{children}</div>
-    </div>
+    <fieldset className="px-3 py-3 border-b border-[var(--border)] last:border-b-0 min-w-0">
+      <legend className="eyebrow float-left w-full mb-1.5">{label}</legend>
+      <div className={`clear-both ${grid ? "grid grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-x-3" : "flex flex-col"}`}>{children}</div>
+    </fieldset>
   );
 }
 
 function Toggle({ active, onClick, children, title }: { active: boolean; onClick: () => void; children: React.ReactNode; title?: string }) {
   return (
-    <button
-      onClick={onClick}
-      className="chip cursor-pointer select-none"
-      style={
-        active
-          ? { color: "#06101f", background: "var(--accent)", borderColor: "var(--accent)" }
-          : { color: "#9aa1b0", borderColor: "#2f3340", background: "#111319" }
-      }
-      title={title}
-    >
-      {children}
+    <button type="button" onClick={onClick} className="toggle" aria-pressed={active} title={title}>
+      <span className="box" aria-hidden />
+      <span className="min-w-0 leading-tight">{children}</span>
     </button>
   );
 }
