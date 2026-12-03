@@ -147,9 +147,9 @@ export async function middleware(request: NextRequest) {
       });
     }
     if (!previewAuthenticated) {
-      const secFetchMode = request.headers.get("sec-fetch-mode");
-      const isNavigation = !secFetchMode || secFetchMode === "navigate";
-      return unauthorizedResponse(!isNavigation, "FreeAI.today Preview Unlock");
+      // This URL is only submitted by the construction-page form. Always emit
+      // the challenge so browser fetch metadata cannot suppress the password prompt.
+      return unauthorizedResponse(false, "FreeAI.today Preview Unlock");
     }
 
     const destination = safeReturnTo(request.nextUrl.searchParams.get("returnTo"), request.nextUrl.origin);

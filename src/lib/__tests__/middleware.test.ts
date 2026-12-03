@@ -125,14 +125,14 @@ describe("middleware", () => {
     }
   });
 
-  it("suppresses the unlock challenge for fetch-style requests", async () => {
+  it("always challenges at the unlock endpoint, regardless of fetch metadata", async () => {
     const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
     const res = await callMiddleware("/?preview=unlock&returnTo=%2Fdashboard", {
       authHeader: invalidAuth,
       extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
     });
     expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBeNull();
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
   });
 
   it("returns 429 with JSON body and Retry-After once the limit is exceeded", async () => {
