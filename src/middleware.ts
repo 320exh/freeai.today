@@ -1,34 +1,66 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
+import { verifyBasicAuth, verifyPreviewBasicAuth, unauthorizedResponse } from "@/lib/auth";
 import { RateLimiter, RATE_LIMIT_OPTIONS, extractClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
-// Explicit matcher: only the admin pages and the six verified public read API
-// routes. Deliberately NOT a broad "/api/*" matcher so the excluded admin API
-// endpoints (/api/verification-queue, /api/admin/*) are never touched.
+// TEMPORARY PRIVATE PREVIEW: remove the whole-site gate below and restore
+// route-specific matchers when the site is ready to be public again.
 export const config = {
-  matcher: [
-    "/admin/:path*",
-    "/api/changes",
-    "/api/providers",
-    "/api/providers/:id/free-models",
-    "/api/models/free",
-    "/api/models/:id",
-    "/api/harnesses/:id/free-models",
-  ],
+  matcher: ["/:path*"],
 };
 
 // Module-level singleton limiter (single Next.js process).
 const limiter = new RateLimiter(RATE_LIMIT_OPTIONS);
 limiter.startSweep();
 
+function isAdminPage(pathname: string): boolean {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
+}
+
+// These endpoints already enforce the existing admin Basic Auth themselves.
+// Exempting them avoids trying to stack two Basic Auth credentials in one request.
+function isAlreadyProtectedAdminApi(pathname: string): boolean {
+  return pathname === "/api/verification-queue" ||
+    pathname === "/api/admin" ||
+    pathname.startsWith("/api/admin/");
+}
+
+function isRateLimitedPublicApi(pathname: string): boolean {
+  return pathname === "/api/changes" ||
+    pathname === "/api/providers" ||
+    pathname === "/api/models/free" ||
+    /^\/api\/providers\/[^/]+\/free-models$/.test(pathname) ||
+    /^\/api\/models\/[^/]+$/.test(pathname) ||
+    /^\/api\/harnesses\/[^/]+\/free-models$/.test(pathname);
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Existing admin page authentication — preserved exactly. Covers both the
-  // exact "/admin" path and any "/admin/..." subpath (matcher is /admin/:path*).
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+  // Keep the existing admin authentication separate. Admin pages and APIs
+  // already have their own Basic Auth checks.
+  if (!isAdminPage(pathname) && !isAlreadyProtectedAdminApi(pathname)) {
+    const passcodeConfigured = Boolean(process.env.PREVIEW_PASSCODE);
+    if (!passcodeConfigured && process.env.NODE_ENV === "production") {
+      // Fail closed in production so a missing env setting cannot expose the site.
+      return new NextResponse("Private preview access is not configured.", {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
+
+    if (passcodeConfigured && !verifyPreviewBasicAuth(request.headers.get("authorization"))) {
+      // Suppress the browser prompt for fetches/prefetches; challenge page visits.
+      const secFetchMode = request.headers.get("sec-fetch-mode");
+      const isNavigation = !secFetchMode || secFetchMode === "navigate";
+      return unauthorizedResponse(!isNavigation, "FreeAI.today Preview");
+    }
+  }
+
+  // Existing admin page authentication — preserved. Covers both the exact
+  // "/admin" path and any "/admin/..." subpath.
+  if (isAdminPage(pathname)) {
     const authHeader = request.headers.get("authorization");
     const username = await verifyBasicAuth(authHeader);
     if (!username) {
@@ -51,8 +83,14 @@ export async function middleware(request: NextRequest) {
   }
 
   // Defense-in-depth: never rate-limit the excluded admin/verification API
-  // endpoints, even if the matcher above were ever expanded.
-  if (pathname.startsWith("/api/admin") || pathname === "/api/verification-queue") {
+  // endpoints, even though the matcher now includes every route for preview.
+  if (isAlreadyProtectedAdminApi(pathname)) {
+    return NextResponse.next();
+  }
+
+  // The whole-site matcher also covers pages and assets. Only apply the
+  // existing request limit to the six public API endpoints it was designed for.
+  if (!isRateLimitedPublicApi(pathname)) {
     return NextResponse.next();
   }
 

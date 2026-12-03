@@ -48,6 +48,20 @@ export async function verifyBasicAuth(authHeader: string | null): Promise<string
   return valid ? credentials.username : null;
 }
 
+/**
+ * Temporary whole-site preview gate. The username is fixed so only the
+ * passcode needs to be shared. Remove this helper with the preview gate.
+ */
+export function verifyPreviewBasicAuth(authHeader: string | null): boolean {
+  const credentials = extractBasicAuth(authHeader);
+  const expectedPasscode = process.env.PREVIEW_PASSCODE;
+  if (!credentials || credentials.username !== "preview" || !expectedPasscode) return false;
+
+  const supplied = Buffer.from(credentials.password, "utf8");
+  const expected = Buffer.from(expectedPasscode, "utf8");
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
 export function requireAuthHeader(authHeader: string | null): string {
   if (!authHeader || !authHeader.startsWith("Basic ")) {
     throw new Error("UNAUTHORIZED");
@@ -59,12 +73,15 @@ export function requireAuthHeader(authHeader: string | null): string {
 // requests (including Next.js router prefetches): a same-origin fetch that
 // receives a Basic challenge makes the browser pop its native sign-in dialog
 // on public pages. Real document navigations still get the challenge.
-export function unauthorizedResponse(suppressChallenge = false): Response {
+export function unauthorizedResponse(
+  suppressChallenge = false,
+  realm = "FreeAI.today Admin",
+): Response {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
   if (!suppressChallenge) {
-    headers["WWW-Authenticate"] = 'Basic realm="FreeAI.today Admin"';
+    headers["WWW-Authenticate"] = `Basic realm="${realm}"`;
   }
   return new Response(JSON.stringify({ error: "Unauthorized" }), {
     status: 401,

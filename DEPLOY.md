@@ -44,6 +44,11 @@ Create `.env.local` in the project root (it is gitignored).
 
 **OPTIONAL**
 - `ADMIN_USERNAME` — default `admin`.
+- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, the whole site and
+  public API require HTTP Basic Auth (`preview` / this passcode); admin routes keep their existing
+  separate authentication. Set it in production `.env.local`. Remove the temporary gate from
+  `src/middleware.ts` and this variable when the site is ready to be public again. In production,
+  a missing passcode fails closed rather than exposing the preview.
 - `SITE_URL` — public base URL for `sitemap.xml` / `robots.txt` (default
   `https://example.com`). In production this is set to `https://freeai.today`.
   The canonical hostname is the apex `freeai.today`; both `www.freeai.today` and

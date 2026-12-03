@@ -13,7 +13,18 @@ async function callMiddleware(pathname: string, opts: {
 } = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   if (opts.ip !== undefined && opts.ip !== null) headers["cf-connecting-ip"] = opts.ip;
-  if (opts.authHeader) headers["authorization"] = opts.authHeader;
+  const isAdminProtectedPath =
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    pathname === "/api/verification-queue" ||
+    pathname === "/api/admin" ||
+    pathname.startsWith("/api/admin/");
+  if (!isAdminProtectedPath) {
+    headers["authorization"] =
+      opts.authHeader ?? `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`;
+  } else if (opts.authHeader) {
+    headers["authorization"] = opts.authHeader;
+  }
   Object.assign(headers, opts.extraHeaders ?? {});
   const req = new NextRequest(`https://freeai.today${pathname}`, { method: "GET", headers });
   return middlewareFn(req);
@@ -40,6 +51,7 @@ describe("middleware", () => {
     const salt = "0123456789abcdef0123456789abcdef";
     const derivedKey = crypto.scryptSync("test-password", salt, 64);
     process.env.ADMIN_PASSWORD_HASH = `${salt}:${derivedKey.toString("hex")}`;
+    process.env.PREVIEW_PASSCODE = "test-preview-passcode";
     // Import once per test so the module-level limiter is isolated per test
     // but shared across calls within the test (state must accumulate).
     vi.resetModules();
@@ -58,6 +70,34 @@ describe("middleware", () => {
       const res = await callMiddleware("/api/changes", { ip: "203.0.113.7" });
       expect(res.status).toBe(200);
     }
+  });
+
+  it("requires the preview passcode on the root, app pages, APIs, and static assets", async () => {
+    const paths = ["/", "/dashboard", "/models", "/api/models/free", "/_next/static/chunks/app.js"];
+    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
+
+    for (const path of paths) {
+      const res = await callMiddleware(path, { authHeader: invalidAuth });
+      expect(res.status).toBe(401);
+      expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview"');
+    }
+  });
+
+  it("allows valid preview credentials on app pages without applying API rate limits", async () => {
+    for (let i = 0; i < 80; i++) {
+      const res = await callMiddleware("/dashboard", { ip: "203.0.113.7" });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("suppresses the preview challenge for fetch-style requests", async () => {
+    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
+    const res = await callMiddleware("/", {
+      authHeader: invalidAuth,
+      extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBeNull();
   });
 
   it("returns 429 with JSON body and Retry-After once the limit is exceeded", async () => {

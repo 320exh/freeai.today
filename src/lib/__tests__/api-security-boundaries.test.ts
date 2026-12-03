@@ -392,20 +392,10 @@ describe("Middleware Security Boundaries", () => {
     expect(res.status).toBe(401);
   });
 
-  it("middleware matcher covers admin pages and the six public read API routes", async () => {
-    // The middleware matcher runs for /admin* pages (preserving their Basic
-    // Auth) and the six verified public read API routes (rate limited), but
-    // deliberately NOT the excluded admin API endpoints (/api/verification-queue,
-    // /api/admin/*) or any other /api/* path.
+  it("middleware matcher covers the whole site for the temporary private preview gate", async () => {
+    // The temporary gate must cover every page and API route. Admin APIs still
+    // enforce their own Basic Auth inside the route handlers.
     const { config } = await import("@/middleware");
-    expect(config.matcher).toEqual([
-      "/admin/:path*",
-      "/api/changes",
-      "/api/providers",
-      "/api/providers/:id/free-models",
-      "/api/models/free",
-      "/api/models/:id",
-      "/api/harnesses/:id/free-models",
-    ]);
+    expect(config.matcher).toEqual(["/:path*"]);
   });
 });
