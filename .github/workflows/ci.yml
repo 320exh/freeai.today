@@ -107,8 +107,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      FREEAI_DB_PATH: ${{ runner.temp }}/freeai-e2e-${{ github.run_id }}.sqlite
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -129,9 +127,15 @@ jobs:
 
       - name: Seed disposable browser-test database
         run: npm run test:e2e:seed
+        env:
+          FREEAI_DB_PATH: ${{ runner.temp }}/freeai-e2e-${{ github.run_id }}.sqlite
 
       - name: Build production app for browser tests
         run: npm run build
+        env:
+          FREEAI_DB_PATH: ${{ runner.temp }}/freeai-e2e-${{ github.run_id }}.sqlite
 
       - name: Run browser and accessibility tests
         run: npm run test:e2e
+        env:
+          FREEAI_DB_PATH: ${{ runner.temp }}/freeai-e2e-${{ github.run_id }}.sqlite
