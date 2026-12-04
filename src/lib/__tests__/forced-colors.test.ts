@@ -11,9 +11,12 @@ describe("forced-colors status labels", () => {
     expect(html).toContain('aria-label="Unavailable"');
   });
 
-  it("keeps status, freshness, and confidence meanings in visible text", () => {
-    expect(renderToStaticMarkup(createElement(StatusPill, { status: "degraded" }))).toContain("Degraded");
-    expect(renderToStaticMarkup(createElement(FreshnessBadge, { tier: "stale" }))).toContain("Stale");
-    expect(renderToStaticMarkup(createElement(ConfidenceBadge, { conf: "verified" }))).toContain("Verified");
+  it("keeps the trust signal context visible without requiring a tooltip", () => {
+    expect(renderToStaticMarkup(createElement(StatusPill, { status: "available", showContext: true })))
+      .toContain("Status:</span>Available");
+    expect(renderToStaticMarkup(createElement(FreshnessBadge, { tier: "likely", showContext: true })))
+      .toContain("Freshness:</span>Likely");
+    expect(renderToStaticMarkup(createElement(ConfidenceBadge, { conf: "likely", showContext: true })))
+      .toContain("Confidence:</span>Likely");
   });
 });

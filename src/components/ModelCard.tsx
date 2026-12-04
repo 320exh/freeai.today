@@ -3,7 +3,7 @@ import type { ModelView } from "@/lib/queries";
 import { AccessBadge, Caps, ConfidenceBadge, FreshnessBadge, OpenBadge, StatusIcon, StatusPill } from "./ui";
 import { formatNumber } from "@/lib/format";
 
-const GRID = "md:grid md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_64px_64px_minmax(0,1.1fr)] md:gap-4 md:items-center";
+const GRID = "md:grid md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_64px_64px_minmax(128px,1.35fr)] md:gap-4 md:items-center";
 
 /** Column header for a list of ModelCard rows (md+ only). */
 export function ModelListHeader() {
@@ -103,9 +103,9 @@ export function ModelCard({ m }: { m: ModelView }) {
 
       {/* Trust */}
       <div className="flex flex-wrap md:flex-col gap-x-3 gap-y-0.5 mt-1.5 md:mt-0 pl-[19px] md:pl-0">
-        <StatusPill status={status} />
-        <FreshnessBadge tier={m.bestFreshness} />
-        <ConfidenceBadge conf={m.bestConfidence} />
+        <StatusPill status={status} showContext />
+        <FreshnessBadge tier={m.bestFreshness} showContext />
+        <ConfidenceBadge conf={m.bestConfidence} showContext />
       </div>
     </Link>
   );

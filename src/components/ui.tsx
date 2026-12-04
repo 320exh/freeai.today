@@ -114,10 +114,15 @@ export function AccessBadge({ type, short = false }: { type: AccessType; short?:
   );
 }
 
-export function StatusPill({ status }: { status: AvailabilityStatus }) {
+export function StatusPill({ status, showContext = false }: { status: AvailabilityStatus; showContext?: boolean }) {
   return (
     <Signal tone={STATUS_TONE[status] ?? "neutral"} strong title={`Status: ${STATUS_LABELS[status]}`}>
-      {STATUS_LABELS[status]}
+      {showContext ? (
+        <>
+          <span className="text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--fg-mute)]">Status:</span>
+          {STATUS_LABELS[status]}
+        </>
+      ) : STATUS_LABELS[status]}
     </Signal>
   );
 }
@@ -142,18 +147,28 @@ export function CapBadge({ label, on }: { label: string; on: boolean }) {
   return <Tag>{label}</Tag>;
 }
 
-export function ConfidenceBadge({ conf }: { conf: VerificationConfidence }) {
+export function ConfidenceBadge({ conf, showContext = false }: { conf: VerificationConfidence; showContext?: boolean }) {
   return (
     <Signal tone={CONF_TONE[conf] ?? "neutral"} title={`Confidence: ${CONF_LABELS[conf] ?? conf}`}>
-      {CONF_LABELS[conf] ?? conf}
+      {showContext ? (
+        <>
+          <span className="text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--fg-mute)]">Confidence:</span>
+          {CONF_LABELS[conf] ?? conf}
+        </>
+      ) : CONF_LABELS[conf] ?? conf}
     </Signal>
   );
 }
 
-export function FreshnessBadge({ tier }: { tier: FreshnessTier }) {
+export function FreshnessBadge({ tier, showContext = false }: { tier: FreshnessTier; showContext?: boolean }) {
   return (
     <Signal tone={FRESHNESS_TONE[tier] ?? "neutral"} title={`Data freshness: ${FRESHNESS_LABELS[tier]}`}>
-      {FRESHNESS_LABELS[tier]}
+      {showContext ? (
+        <>
+          <span className="text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--fg-mute)]">Freshness:</span>
+          {FRESHNESS_LABELS[tier]}
+        </>
+      ) : FRESHNESS_LABELS[tier]}
     </Signal>
   );
 }
