@@ -19,11 +19,11 @@ const LINKS = [
   { href: "/api-docs", label: "API" },
 ];
 
-export function Wordmark() {
+export function Wordmark({ size = "default" }: { size?: "default" | "large" }) {
   return (
-    <span className="inline-flex items-baseline font-[family-name:var(--font-display)] text-[19px] font-semibold tracking-[-0.02em] leading-none">
-      FreeAI
-      <span className="mark ml-[1px] font-[family-name:var(--font-mono)] text-[13px] font-medium tracking-normal py-[2px]">.today</span>
+    <span className={`wordmark${size === "large" ? " wordmark--large" : ""}`}>
+      <span>FreeAI</span>
+      <span className="wordmark-badge">.today</span>
     </span>
   );
 }

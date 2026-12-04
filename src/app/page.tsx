@@ -16,10 +16,7 @@ export default function ConstructionPage() {
           <div className="max-w-[640px] border-t border-[var(--ink)] pt-5">
             <div className="eyebrow">Status · Under construction</div>
             <h1 className="display text-[40px] sm:text-[68px] !leading-[1.02] mt-4 mb-3.5">
-              FreeAI
-              <span className="mark ml-[1px] font-[family-name:var(--font-mono)] font-medium tracking-normal text-[0.42em] align-[0.55em]">
-                .today
-              </span>
+              <Wordmark size="large" />
             </h1>
             <p className="lede">This site is under construction. Check back soon.</p>
           </div>

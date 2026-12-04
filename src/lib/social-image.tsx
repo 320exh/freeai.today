@@ -20,16 +20,37 @@ export function renderSocialImage({ entityType, title, detail }: SocialImageData
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          <span
+          <div
             style={{
-              backgroundColor: "#e2f04b",
-              padding: "10px 14px",
-              fontSize: "27px",
-              fontWeight: 700,
+              display: "flex",
+              alignItems: "center",
+              color: "#191814",
+              fontFamily: 'Georgia, "Times New Roman", serif',
+              fontSize: "30px",
+              fontWeight: 600,
+              letterSpacing: "-0.02em",
+              lineHeight: 1,
             }}
           >
-            FreeAI.today
-          </span>
+            <span>FreeAI</span>
+            <span
+              style={{
+                display: "flex",
+                alignItems: "center",
+                marginLeft: "0.16em",
+                padding: "0.12em 0.2em",
+                backgroundColor: "#e2f04b",
+                color: "#191814",
+                fontFamily: "ui-monospace, Menlo, Consolas, monospace",
+                fontSize: "0.68em",
+                fontWeight: 500,
+                letterSpacing: 0,
+                lineHeight: 1,
+              }}
+            >
+              .today
+            </span>
+          </div>
           <span style={{ color: "#55524a", fontSize: "20px", letterSpacing: "0.12em" }}>
             {entityType.toUpperCase()}
           </span>
