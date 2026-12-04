@@ -7,7 +7,7 @@ vi.mock("next/headers", () => ({
   headers: () => new Map([["authorization", "Basic YWRtaW46dGVzdC1wYXNzd29yZA=="]]), // admin:test-password
 }));
 
-import { adminVerifyRoute } from "@/lib/actions";
+import { adminVerifyRoute, markVerified } from "@/lib/actions";
 
 describe("verification + history", () => {
   it("seed data is flagged seed_demo and never counted as stale", () => {
@@ -79,6 +79,101 @@ describe("verification + history", () => {
     expect(latest.newStatus).toBe("degraded");
     expect(latest.verifiedBy).toBe("admin"); // from mocked auth header
     expect(latest.previousStatus).not.toBe(latest.newStatus);
+  });
+
+  it("writes verification and change audit rows before updating the route, with notes and evidence IDs", async () => {
+    const db = getDb();
+    const model = getFreeModels()[0];
+    const route = getModelView(model.id)!.routes[0];
+    const availabilityId = route.availability.id;
+    const evidenceUrl = "https://audit-first-regression.example/evidence";
+    const notes = "Reviewed current official model and free-tier documentation.";
+    const quotedId = availabilityId.replace(/'/g, "''");
+    const before = db.prepare(
+      `SELECT free_quota_value, free_quota_unit, free_quota_period, expires_at,
+              requires_payment_method, payment_requirement_known
+         FROM availability WHERE id = ?`,
+    ).get(availabilityId) as Record<string, unknown>;
+
+    db.exec("DROP TRIGGER IF EXISTS test_verification_audit_precedes_route_update");
+    db.exec(`
+      CREATE TRIGGER test_verification_audit_precedes_route_update
+      BEFORE UPDATE ON availability
+      WHEN OLD.id = '${quotedId}'
+      BEGIN
+        SELECT RAISE(ABORT, 'verification history must precede route update')
+          WHERE NOT EXISTS (
+            SELECT 1 FROM verification_history
+            WHERE availability_id = OLD.id AND verified_by = 'admin' AND notes = '${notes}'
+          );
+        SELECT RAISE(ABORT, 'change history must precede route update')
+          WHERE NOT EXISTS (
+            SELECT 1 FROM change_history
+            WHERE entity_id = OLD.id AND change_source = 'admin_verify' AND verified_by = 'admin'
+          );
+      END;
+    `);
+
+    try {
+      const result = await adminVerifyRoute({
+        id: availabilityId,
+        status: route.availability.status,
+        accessType: route.availability.accessType,
+        confidence: "verified",
+        sourceUrl: evidenceUrl,
+        sourceTitle: "Official route evidence",
+        notes,
+      });
+      expect(result).toEqual({ ok: true });
+
+      const history = db.prepare(
+        "SELECT source_ids, notes FROM verification_history WHERE availability_id = ? ORDER BY rowid DESC LIMIT 1",
+      ).get(availabilityId) as { source_ids: string | null; notes: string | null };
+      const source = db.prepare("SELECT id FROM sources WHERE url = ?").get(evidenceUrl) as { id: string };
+      expect(history.notes).toBe(notes);
+      expect(JSON.parse(history.source_ids ?? "[]")).toContain(source.id);
+      const after = db.prepare(
+        `SELECT free_quota_value, free_quota_unit, free_quota_period, expires_at,
+                requires_payment_method, payment_requirement_known
+           FROM availability WHERE id = ?`,
+      ).get(availabilityId) as Record<string, unknown>;
+      expect(after).toEqual(before);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS test_verification_audit_precedes_route_update");
+    }
+  });
+
+  it("writes the simple markVerified audit before changing the route", async () => {
+    const db = getDb();
+    const model = getFreeModels()[0];
+    const route = getModelView(model.id)!.routes[0];
+    const availabilityId = route.availability.id;
+    const quotedId = availabilityId.replace(/'/g, "''");
+
+    db.exec("DROP TRIGGER IF EXISTS test_mark_verified_audit_precedes_route_update");
+    db.exec(`
+      CREATE TRIGGER test_mark_verified_audit_precedes_route_update
+      BEFORE UPDATE ON availability
+      WHEN OLD.id = '${quotedId}'
+      BEGIN
+        SELECT RAISE(ABORT, 'verification history must precede route update')
+          WHERE NOT EXISTS (
+            SELECT 1 FROM verification_history
+            WHERE availability_id = OLD.id AND verified_by = 'admin'
+              AND notes = 'Administratively verified against linked source(s).'
+          );
+      END;
+    `);
+
+    try {
+      await markVerified({ id: availabilityId });
+      const history = db.prepare(
+        "SELECT source_ids FROM verification_history WHERE availability_id = ? ORDER BY rowid DESC LIMIT 1",
+      ).get(availabilityId) as { source_ids: string | null };
+      expect(JSON.parse(history.source_ids ?? "[]").length).toBeGreaterThan(0);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS test_mark_verified_audit_precedes_route_update");
+    }
   });
 
   it("mutations go through the database", () => {

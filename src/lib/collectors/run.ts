@@ -50,6 +50,12 @@ import type { FetchLike, FetchOptions } from "./openrouter";
 const PREFIX = `${OPENROUTER_PROVIDER_ID}__`;
 const SUFFIX = `__${OPENROUTER_PROVIDER_ID}`;
 
+/** SQLite INTEGER booleans should compare equal to their normalized JS values. */
+export function databaseBooleanMatches(value: unknown, expected: boolean): boolean {
+  const actual = value === true || value === 1 || value === BigInt(1) || value === "1";
+  return actual === expected;
+}
+
 function externalIdFromAvailId(aid: string): string {
   return aid.slice(PREFIX.length, aid.length - SUFFIX.length);
 }
@@ -583,7 +589,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
             String(existingAvail.input_price_per_million ?? "") !== String(a.inputPricePerMillion ?? "") ||
             String(existingAvail.output_price_per_million ?? "") !== String(a.outputPricePerMillion ?? "") ||
             String(existingAvail.rate_limit_tpm ?? "") !== String(a.rateLimitTpm ?? "") ||
-            String(existingAvail.requires_payment_method ?? "") !== String(a.requiresPaymentMethod ?? "");
+            !databaseBooleanMatches(existingAvail.requires_payment_method, a.requiresPaymentMethod ?? false);
           if (changed) report.changedFreeRoutes.push({ id: a.id, fields: ["status/price/access/limits"] });
         }
       } else {
@@ -873,7 +879,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
             String(existingAvail.rate_limit_rpm ?? "") !== String(a.rateLimitRpm ?? "") ||
             String(existingAvail.rate_limit_tpm ?? "") !== String(a.rateLimitTpm ?? "") ||
             String(existingAvail.daily_limit ?? "") !== String(a.dailyLimit ?? "") ||
-            String(existingAvail.requires_payment_method ?? "") !== String(a.requiresPaymentMethod ?? "");
+            !databaseBooleanMatches(existingAvail.requires_payment_method, a.requiresPaymentMethod ?? false);
           if (changed) report.changedFreeRoutes.push({ id: a.id, fields: ["status/price/access/limits"] });
         }
       } else {
@@ -1185,7 +1191,7 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
             String(existingAvailability.free_quota_period ?? "") !== String(availability.freeQuotaPeriod ?? "") ||
             String(existingAvailability.rate_limit_rpm ?? "") !== String(availability.rateLimitRpm ?? "") ||
             String(existingAvailability.daily_limit ?? "") !== String(availability.dailyLimit ?? "") ||
-            String(existingAvailability.requires_payment_method ?? "") !== String(availability.requiresPaymentMethod ?? "");
+            !databaseBooleanMatches(existingAvailability.requires_payment_method, availability.requiresPaymentMethod ?? false);
           if (changed) report.changedFreeRoutes.push({ id: availability.id, fields: ["access/quotas"] });
         }
       } else {

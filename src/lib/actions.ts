@@ -46,6 +46,10 @@ interface AvailabilityActionRow {
   verification_confidence: string;
   requires_payment_method: boolean;
   payment_requirement_known: boolean;
+  free_quota_value: number | null;
+  free_quota_unit: string | null;
+  free_quota_period: string | null;
+  expires_at: string | null;
   source_url: string | null;
   source_title: string | null;
 }
@@ -61,6 +65,12 @@ function readAvailabilityRow(id: string): AvailabilityActionRow | undefined {
     const value = row[key];
     return value == null ? null : typeof value === "string" ? value : String(value);
   };
+  const readNullableNumber = (key: string): number | null => {
+    const value = row[key];
+    if (value == null) return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  };
   const isSet = (key: string): boolean => row[key] === 1 || row[key] === BigInt(1);
 
   return {
@@ -71,6 +81,10 @@ function readAvailabilityRow(id: string): AvailabilityActionRow | undefined {
     verification_confidence: readText("verification_confidence"),
     requires_payment_method: isSet("requires_payment_method"),
     payment_requirement_known: isSet("payment_requirement_known"),
+    free_quota_value: readNullableNumber("free_quota_value"),
+    free_quota_unit: readNullableText("free_quota_unit"),
+    free_quota_period: readNullableText("free_quota_period"),
+    expires_at: readNullableText("expires_at"),
     source_url: readNullableText("source_url"),
     source_title: readNullableText("source_title"),
   };
@@ -166,6 +180,13 @@ function appendVerificationHistory(params: {
   );
 }
 
+function getLinkedSourceIds(db: ReturnType<typeof getDb>, availabilityId: string): string[] {
+  return db
+    .prepare("SELECT source_id FROM availability_sources WHERE availability_id = ?")
+    .all(availabilityId)
+    .flatMap((row) => typeof row.source_id === "string" ? [row.source_id] : []);
+}
+
 export async function markVerified(formData: FormData | Record<string, unknown>) {
   const verifiedBy = await requireAdmin();
   const fields = toFields(formData);
@@ -178,15 +199,12 @@ export async function markVerified(formData: FormData | Record<string, unknown>)
   const prevConfidence = row.verification_confidence;
   const prevStatus = row.status;
   const newStatus = prevStatus === "unavailable" ? "available" : prevStatus;
+  const notes = "Administratively verified against linked source(s).";
 
   withTransaction(() => {
-    db.prepare(
-      `UPDATE availability
-       SET last_verified_at = ?, verification_confidence = 'verified', verification_method = 'manual',
-           data_origin = 'production', status = ?, verified_by = ?
-       WHERE id = ?`
-    ).run(today(), newStatus, verifiedBy, availabilityId);
-
+    const sourceIds = getLinkedSourceIds(db, availabilityId);
+    // Append provenance before changing the current route, in the same
+    // transaction so the audit and mutation commit or roll back together.
     appendVerificationHistory({
       availabilityId,
       modelId: row.model_id,
@@ -196,6 +214,8 @@ export async function markVerified(formData: FormData | Record<string, unknown>)
       previousStatus: prevStatus,
       newConfidence: "verified",
       newStatus,
+      sourceIds: sourceIds.length ? JSON.stringify(sourceIds) : null,
+      notes,
     });
     recordChange({
       entityType: "availability",
@@ -204,9 +224,17 @@ export async function markVerified(formData: FormData | Record<string, unknown>)
       oldValue: `${prevConfidence}/${prevStatus}`,
       newValue: `verified/${newStatus}`,
       changeSource: "admin_verify",
+      sourceUrl: row.source_url,
       verifiedBy,
-      notes: "Administratively verified against linked source(s).",
+      notes,
     });
+
+    db.prepare(
+      `UPDATE availability
+       SET last_verified_at = ?, verification_confidence = 'verified', verification_method = 'manual',
+           data_origin = 'production', status = ?, verified_by = ?
+       WHERE id = ?`
+    ).run(today(), newStatus, verifiedBy, availabilityId);
   });
 
   invalidateRouteCache();
@@ -228,15 +256,21 @@ export async function adminVerifyRoute(formData: FormData | Record<string, unkno
   const status = str(fields["status"]) || row.status;
   const accessType = str(fields["accessType"]) || row.access_type;
   const confidence = str(fields["confidence"]) || "verified";
-  const requiresPaymentMethod = bool(fields["requiresPaymentMethod"]);
-  const paymentRequirementKnown = fields["paymentRequirementKnown"] !== undefined ? bool(fields["paymentRequirementKnown"]) : (requiresPaymentMethod ? true : row.payment_requirement_known);
-  const freeQuotaValue = num(fields["freeQuotaValue"]);
-  const freeQuotaUnit = str(fields["freeQuotaUnit"]) || null;
-  const freeQuotaPeriod = str(fields["freeQuotaPeriod"]) || null;
+  const requiresPaymentMethod = fields["requiresPaymentMethod"] !== undefined
+    ? bool(fields["requiresPaymentMethod"])
+    : row.requires_payment_method;
+  const paymentRequirementKnown = fields["paymentRequirementKnown"] !== undefined
+    ? bool(fields["paymentRequirementKnown"])
+    : fields["requiresPaymentMethod"] !== undefined && requiresPaymentMethod
+      ? true
+      : row.payment_requirement_known;
+  const freeQuotaValue = str(fields["freeQuotaValue"]) ? num(fields["freeQuotaValue"]) : row.free_quota_value;
+  const freeQuotaUnit = str(fields["freeQuotaUnit"]) || row.free_quota_unit;
+  const freeQuotaPeriod = str(fields["freeQuotaPeriod"]) || row.free_quota_period;
   const sourceUrl = str(fields["sourceUrl"]) || row.source_url;
   const sourceTitle = str(fields["sourceTitle"]) || row.source_title;
   const notes = str(fields["notes"]) || null;
-  const expiresAt = str(fields["expiresAt"]) || null;
+  const expiresAt = str(fields["expiresAt"]) || row.expires_at;
 
   const changes: string[] = [];
   if (status !== row.status) changes.push(`status: ${row.status} -> ${status}`);
@@ -245,49 +279,70 @@ export async function adminVerifyRoute(formData: FormData | Record<string, unkno
   if (requiresPaymentMethod !== row.requires_payment_method) changes.push(`card: ${row.requires_payment_method} -> ${requiresPaymentMethod}`);
   if (paymentRequirementKnown !== row.payment_requirement_known) changes.push(`cardKnown: ${row.payment_requirement_known} -> ${paymentRequirementKnown}`);
 
-  db.prepare(
-    `UPDATE availability
-      SET status = ?, access_type = ?, verification_confidence = ?, requires_payment_method = ?, payment_requirement_known = ?,
-          free_quota_value = ?, free_quota_unit = ?, free_quota_period = ?, source_url = ?,
-          source_title = ?, verification_notes = ?, expires_at = ?, last_verified_at = ?,
-          verification_method = 'manual', data_origin = 'production', verified_by = ?
-      WHERE id = ?`
-    ).run(
-      status, accessType, confidence, requiresPaymentMethod ? 1 : 0, paymentRequirementKnown ? 1 : 0, freeQuotaValue, freeQuotaUnit, freeQuotaPeriod,
-      sourceUrl || null, sourceTitle || null, notes || null, expiresAt || null, today(), verifiedBy, availabilityId
-    );
+  withTransaction(() => {
+    const linkedSourceIds = getLinkedSourceIds(db, availabilityId);
+    let sourceId: string | null = null;
+    if (sourceUrl) {
+      const existingSource = db.prepare("SELECT id FROM sources WHERE url = ?").get(sourceUrl);
+      sourceId = typeof existingSource?.id === "string" ? existingSource.id : uid("src");
+    }
+    const sourceIds = [...new Set([
+      ...linkedSourceIds,
+      ...(sourceId ? [sourceId] : []),
+    ])];
+    const historyNotes = notes || (changes.length ? changes.join("; ") : "Re-verified (no field changes).");
+    const changeNotes = [
+      changes.length ? changes.join("; ") : "Re-verified (no field changes).",
+      notes,
+    ].filter(Boolean).join("; ");
 
-  // Link any newly supplied source URL as a source for this availability.
-  if (sourceUrl) {
-    const srcId = `src-${availabilityId}`;
+    // Audit first, then mutate the route and its source links. The transaction
+    // prevents either the audit or the route update from committing alone.
+    appendVerificationHistory({
+      availabilityId,
+      modelId: row.model_id,
+      providerId: row.provider_id,
+      verifiedBy,
+      previousConfidence: row.verification_confidence,
+      previousStatus: row.status,
+      newConfidence: confidence,
+      newStatus: status,
+      sourceIds: sourceIds.length ? JSON.stringify(sourceIds) : null,
+      notes: historyNotes,
+    });
+
+    recordChange({
+      entityType: "availability",
+      entityId: availabilityId,
+      fieldChanged: "verification",
+      oldValue: `${row.verification_confidence}/${row.status}`,
+      newValue: `${confidence}/${status}`,
+      changeSource: "admin_verify",
+      sourceUrl: sourceUrl || null,
+      verifiedBy,
+      notes: changeNotes,
+    });
+
     db.prepare(
-      `INSERT OR IGNORE INTO sources (id, url, title, source_type, provider_id, availability_id, date_discovered, date_last_checked, is_verified, reliability, last_checked_at)
-       VALUES (?, ?, ?, 'official_docs', ?, ?, ?, ?, 1, 'verified', ?)`
-    ).run(srcId, sourceUrl, sourceTitle || sourceUrl, row.provider_id, availabilityId, today(), today(), today());
-    db.prepare("INSERT OR IGNORE INTO availability_sources (availability_id, source_id, role) VALUES (?, ?, 'evidence')").run(availabilityId, srcId);
-  }
+      `UPDATE availability
+        SET status = ?, access_type = ?, verification_confidence = ?, requires_payment_method = ?, payment_requirement_known = ?,
+            free_quota_value = ?, free_quota_unit = ?, free_quota_period = ?, source_url = ?,
+            source_title = ?, verification_notes = ?, expires_at = ?, last_verified_at = ?,
+            verification_method = 'manual', data_origin = 'production', verified_by = ?
+        WHERE id = ?`
+      ).run(
+        status, accessType, confidence, requiresPaymentMethod ? 1 : 0, paymentRequirementKnown ? 1 : 0, freeQuotaValue, freeQuotaUnit, freeQuotaPeriod,
+        sourceUrl || null, sourceTitle || null, notes || null, expiresAt || null, today(), verifiedBy, availabilityId
+      );
 
-  appendVerificationHistory({
-    availabilityId,
-    modelId: row.model_id,
-    providerId: row.provider_id,
-    verifiedBy,
-    previousConfidence: row.verification_confidence,
-    previousStatus: row.status,
-    newConfidence: confidence,
-    newStatus: status,
-  });
-
-  recordChange({
-    entityType: "availability",
-    entityId: availabilityId,
-    fieldChanged: "verification",
-    oldValue: `${row.verification_confidence}/${row.status}`,
-    newValue: `${confidence}/${status}`,
-    changeSource: "admin_verify",
-    sourceUrl: sourceUrl || null,
-    verifiedBy,
-    notes: changes.length ? changes.join("; ") : "Re-verified (no field changes).",
+    // Link any newly supplied source URL as a source for this availability.
+    if (sourceUrl && sourceId) {
+      db.prepare(
+        `INSERT OR IGNORE INTO sources (id, url, title, source_type, provider_id, availability_id, date_discovered, date_last_checked, is_verified, reliability, last_checked_at)
+         VALUES (?, ?, ?, 'official_docs', ?, ?, ?, ?, 1, 'verified', ?)`
+      ).run(sourceId, sourceUrl, sourceTitle || sourceUrl, row.provider_id, availabilityId, today(), today(), today());
+      db.prepare("INSERT OR IGNORE INTO availability_sources (availability_id, source_id, role) VALUES (?, ?, 'evidence')").run(availabilityId, sourceId);
+    }
   });
 
   invalidateRouteCache();
