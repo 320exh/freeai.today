@@ -413,11 +413,33 @@ const CLASSIFIED_CHANGES_CTE = `
       LOWER(COALESCE(ch.new_value, '')) AS new_lower,
       LOWER(COALESCE(ch.old_value, '')) AS old_lower,
       CASE
+        WHEN ch.entity_type = 'availability' THEN COALESCE(
+          (SELECT a.model_id FROM availability a WHERE a.id = ch.entity_id),
+          CASE
+            WHEN instr(ch.entity_id, '__') > 0
+              THEN substr(ch.entity_id, 1, instr(ch.entity_id, '__') - 1)
+            ELSE ch.entity_id
+          END
+        )
+        WHEN ch.entity_type = 'model'
+          AND EXISTS (SELECT 1 FROM models m WHERE m.id = ch.entity_id)
+          THEN ch.entity_id
         WHEN instr(ch.entity_id, '__') > 0
           THEN substr(ch.entity_id, 1, instr(ch.entity_id, '__') - 1)
         ELSE ch.entity_id
       END AS derived_model_id,
       CASE
+        WHEN ch.entity_type = 'availability' THEN COALESCE(
+          (SELECT a.provider_id FROM availability a WHERE a.id = ch.entity_id),
+          CASE
+            WHEN instr(ch.entity_id, '__') > 0
+              THEN substr(ch.entity_id, instr(ch.entity_id, '__') + 2)
+            ELSE NULL
+          END
+        )
+        WHEN ch.entity_type = 'model'
+          AND EXISTS (SELECT 1 FROM models m WHERE m.id = ch.entity_id)
+          THEN (SELECT m.provider_id FROM models m WHERE m.id = ch.entity_id)
         WHEN instr(ch.entity_id, '__') > 0
           THEN substr(ch.entity_id, instr(ch.entity_id, '__') + 2)
         ELSE NULL

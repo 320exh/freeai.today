@@ -1,4 +1,4 @@
-import type { Collector, CollectorResult, RawModelListing, RawPricing } from "./types";
+import type { Collector, CollectorResult, NormalizedModel, RawModelListing, RawPricing } from "./types";
 
 /**
  * Shared orchestration: run a collector's discovery + pricing loop, normalize and
@@ -15,7 +15,7 @@ export class CollectorOrchestrator {
       : await this.collector.discover();
 
     const availabilities: CollectorResult["availabilities"] = [];
-    const models = new Set<string>();
+    const models = new Map<string, NormalizedModel>();
 
     for (const listing of listings) {
       const raw: RawPricing | null = await this.collector.fetchPricing(listing.externalId);
@@ -23,22 +23,23 @@ export class CollectorOrchestrator {
 
       const normalized = this.collector.normalize(listing.externalId, raw);
       const issues = this.collector.validate(normalized);
-
-      await this.sink.upsertModel({
+      const model: NormalizedModel = {
         id: normalized.modelId,
-        name: normalized.modelId.split("__")[0] ?? normalized.modelId,
+        name: listing.displayName.trim() || listing.externalId,
         providerId: normalized.providerId,
         family: listing.family,
         version: listing.version,
-      });
+      };
+
+      await this.sink.upsertModel(model);
       await this.sink.upsertAvailability(normalized, issues);
 
-      models.add(normalized.modelId);
+      models.set(model.id, model);
       availabilities.push(normalized);
     }
 
     const result: CollectorResult = {
-      models: [...models].map((id) => ({ id, name: id, providerId: this.collector.id })),
+      models: [...models.values()],
       availabilities,
       collectedAt: new Date().toISOString(),
     };

@@ -78,6 +78,46 @@ describe("change history pagination", () => {
     });
   });
 
+  it("resolves nested OpenRouter model IDs in availability change filters and API output", async () => {
+    const modelId = "openrouter__deepseek/deepseek-r1:free";
+    const availabilityId = `${modelId}__openrouter`;
+    db.prepare("INSERT INTO models (id, name, provider_id) VALUES (?, ?, ?)")
+      .run(modelId, "DeepSeek R1 via OpenRouter", "deepseek");
+    db.prepare(`
+      INSERT INTO availability (id, model_id, provider_id, access_type, status, is_active)
+      VALUES (?, ?, 'openrouter', 'free_through_aggregator', 'unavailable', 0)
+    `).run(availabilityId, modelId);
+    db.prepare(`
+      INSERT INTO change_history (
+        id, entity_type, entity_id, field_changed, old_value, new_value,
+        change_source, detected_at, verified_at, notes
+      ) VALUES (
+        'openrouter-nested-id', 'availability', ?, 'removed', 'likely/available', 'unavailable',
+        'test', '2030-01-02T12:00:00.000Z', NULL, NULL
+      )
+    `).run(availabilityId);
+
+    const filtered = getChangePage(
+      { category: "removed", provider: "openrouter", model: modelId },
+      { limit: 10, offset: 0 },
+    );
+    expect(filtered.total).toBe(1);
+
+    const response = await getChangesRoute(new Request(
+      `https://freeai.today/api/changes?category=removed&provider=openrouter&model=${encodeURIComponent(modelId)}`,
+    ));
+    const body = await response.json() as {
+      changes: { entityName: string; modelId: string; providerId: string }[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.changes).toContainEqual(expect.objectContaining({
+      entityName: "DeepSeek R1 via OpenRouter",
+      modelId,
+      providerId: "openrouter",
+    }));
+  });
+
   it("keeps filtered page boundaries stable without duplicate or missing rows", () => {
     const filters = { category: "removed", provider: "provider-a" };
     const first = getChangePage(filters, { limit: 1, offset: 0 });

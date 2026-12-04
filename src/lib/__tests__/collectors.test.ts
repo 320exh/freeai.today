@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { OpenAICollector } from "@/lib/collectors/examples/openai";
 import { CollectorOrchestrator } from "@/lib/collectors/base";
-import type { CollectorResult, CollectorSink, NormalizedAvailability } from "@/lib/collectors/types";
+import type { CollectorResult, CollectorSink, NormalizedAvailability, NormalizedModel } from "@/lib/collectors/types";
 
 class MemorySink implements CollectorSink {
   availabilities: NormalizedAvailability[] = [];
-  models = new Set<string>();
+  models: NormalizedModel[] = [];
   finished: CollectorResult | null = null;
-  async upsertModel(m: { id: string }) { this.models.add(m.id); }
+  async upsertModel(m: NormalizedModel) { this.models.push(m); }
   async upsertAvailability(a: NormalizedAvailability) { this.availabilities.push(a); }
   async finish(r: CollectorResult) { this.finished = r; }
 }
@@ -26,6 +26,21 @@ describe("collector framework", () => {
     // gpt-4o-mini has a quota unit, so validation passes
     expect(collector.validate(mini!)).toHaveLength(0);
     expect(sink.finished).not.toBeNull();
+  });
+
+  it("keeps the discovered display name instead of using the internal model ID", async () => {
+    const collector = new OpenAICollector();
+    const sink = new MemorySink();
+    const result = await new CollectorOrchestrator(collector, sink).run();
+
+    expect(sink.models).toContainEqual(expect.objectContaining({
+      id: "gpt-4o-mini__openai",
+      name: "GPT-4o mini",
+    }));
+    expect(result.models).toContainEqual(expect.objectContaining({
+      id: "gpt-4o-mini__openai",
+      name: "GPT-4o mini",
+    }));
   });
 
   it("flags validation issues when quota value lacks a unit", () => {

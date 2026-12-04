@@ -8,6 +8,8 @@ import {
   explainRoute,
   categorizeChange,
   buildFreeAccessRoutes,
+  getNewlyFree,
+  getRecentlyRemoved,
   type RouteQualityScore,
   type FreeAccessRoute,
 } from "../intelligence";
@@ -556,6 +558,39 @@ describe("categorizeChange()", () => {
     };
     
     expect(categorizeChange(c)).toBeNull();
+  });
+});
+
+describe("dashboard transition model IDs", () => {
+  beforeEach(() => {
+    seedDbForIntelligence();
+  });
+
+  it("resolves OpenRouter availability IDs to the full model ID for added and removed routes", () => {
+    const modelId = "openrouter__deepseek/deepseek-r1:free";
+    const availabilityId = `${modelId}__openrouter`;
+    const db = getDb();
+    db.prepare("INSERT INTO models (id, name, provider_id) VALUES (?, ?, ?)")
+      .run(modelId, "DeepSeek R1 via OpenRouter", "deepseek");
+    db.prepare(`
+      INSERT INTO availability (id, model_id, provider_id, access_type, status, is_active)
+      VALUES (?, ?, 'openrouter', 'free_through_aggregator', 'unavailable', 0)
+    `).run(availabilityId, modelId);
+
+    const insertChange = db.prepare(`
+      INSERT INTO change_history
+        (id, entity_type, entity_id, field_changed, old_value, new_value, change_source, detected_at)
+      VALUES (?, 'availability', ?, ?, ?, ?, 'test', ?)
+    `);
+    const detectedAt = new Date().toISOString();
+    insertChange.run("openrouter-added", availabilityId, "added", null, "free_through_aggregator/available", detectedAt);
+    insertChange.run("openrouter-removed", availabilityId, "removed", "likely/available", "unavailable", detectedAt);
+
+    const added = getNewlyFree(30).find((change) => change.id === "openrouter-added");
+    const removed = getRecentlyRemoved(30).find((change) => change.id === "openrouter-removed");
+
+    expect(added).toMatchObject({ modelId, entityName: "DeepSeek R1 via OpenRouter" });
+    expect(removed).toMatchObject({ modelId, entityName: "DeepSeek R1 via OpenRouter" });
   });
 });
 

@@ -73,8 +73,13 @@ function changesHref(
 }
 
 function entityName(entityId: string): string {
-  const model = getModel(entityId.split("__")[0]);
+  const model = getModel(entityId);
   if (model) return model.name;
+  const lastSeparator = entityId.lastIndexOf("__");
+  if (lastSeparator > 0) {
+    const routeModel = getModel(entityId.slice(0, lastSeparator));
+    if (routeModel) return routeModel.name;
+  }
   return entityId;
 }
 
@@ -187,7 +192,7 @@ export default async function ChangesPage({
                 </span>
                 <div className="min-w-0">
                   <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap">
-                    <span className="font-semibold text-[14px]">{entityName(c.entityId)}</span>
+                    <span className="font-semibold text-[14px]">{c.entityName}</span>
                     <span className="mono text-[11px] uppercase tracking-[0.05em] tone-text" data-tone={tone}>{meta?.label ?? c.category}</span>
                     {c.scope !== "global" && c.providerId && (
                       <Link href={`/providers/${c.providerId}`} className="text-[12.5px] text-[var(--fg-dim)] link-quiet hover:text-[var(--fg)]">

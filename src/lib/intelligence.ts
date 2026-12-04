@@ -2,6 +2,7 @@ import {
   loadGraph,
   classifyFreshness,
   getAllHarnesses,
+  getAvailability,
   getChanges,
   getHarnessCompat,
   getLastCollectorRuns,
@@ -663,22 +664,40 @@ export interface CategorizedChange {
 export function getCategorizedChanges(changes: ChangeHistory[]): CategorizedChange[] {
   const g = loadGraph();
   const named = new Map<string, string>();
-  for (const m of g.models) named.set(m.id, m.name);
+  for (const model of g.models) named.set(model.id, model.name);
+  const availabilityRefs = new Map(
+    getAvailability().map((a) => [a.id, { modelId: a.modelId, providerId: a.providerId }]),
+  );
   const out: CategorizedChange[] = [];
   for (const c of changes) {
     const cat = categorizeChange(c);
     if (!cat) continue;
     const entityId = c.entityId;
-    const name = named.get(entityId.split("__")[0]) ?? entityId;
-    const parts = entityId.split("__");
-    const providerId = parts.length > 1 ? parts[1] : null;
+    const availability = c.entityType === "availability" ? availabilityRefs.get(entityId) : undefined;
+    const firstSeparator = entityId.indexOf("__");
+    const lastSeparator = entityId.lastIndexOf("__");
+    const modelId = availability?.modelId
+      ?? (c.entityType === "model" && named.has(entityId)
+        ? entityId
+        : c.entityType === "availability" && lastSeparator > 0
+          ? entityId.slice(0, lastSeparator)
+          : firstSeparator > 0
+            ? entityId.slice(0, firstSeparator)
+            : entityId);
+    const providerId = availability?.providerId
+      ?? (c.entityType === "availability" && lastSeparator > 0
+        ? entityId.slice(lastSeparator + 2)
+        : firstSeparator > 0
+          ? entityId.slice(firstSeparator + 2).split("__")[0]
+          : null);
+    const name = named.get(modelId) ?? modelId;
     const scope: CategorizedChange["scope"] = c.fieldChanged === "provider_change" ? "provider" : "model";
     out.push({
       id: c.id,
       category: cat,
       entityId,
       entityName: name,
-      modelId: entityId.split("__")[0],
+      modelId,
       fieldChanged: c.fieldChanged ?? "",
       oldValue: c.oldValue,
       newValue: c.newValue,
@@ -724,7 +743,7 @@ export function getNewlyFree(days = 120): FreeTransition[] {
     if (Date.now() - new Date(c.detectedAt).getTime() > days * 86400000) continue;
     out.push({
       id: c.id,
-      modelId: c.entityId.split("__")[0],
+      modelId: c.modelId,
       entityId: c.entityId,
       entityName: c.entityName,
       detectedAt: c.detectedAt,
@@ -745,7 +764,7 @@ export function getRecentlyRemoved(days = 120): FreeTransition[] {
     if (Date.now() - new Date(c.detectedAt).getTime() > days * 86400000) continue;
     out.push({
       id: c.id,
-      modelId: c.entityId.split("__")[0],
+      modelId: c.modelId,
       entityId: c.entityId,
       entityName: c.entityName,
       detectedAt: c.detectedAt,

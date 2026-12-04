@@ -50,7 +50,7 @@ function TransitionList({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
-                  <span className="font-semibold text-[14px] truncate">{model?.name ?? t.modelId}</span>
+                  <span className="font-semibold text-[14px] truncate">{model?.name ?? t.entityName ?? t.modelId}</span>
                   <span className="num text-[11px] text-[var(--fg-mute)] ml-auto shrink-0">{daysAgo(t.detectedAt)}</span>
                 </span>
                 <span className="block text-[12.5px] text-[var(--fg-dim)] mt-0.5">{t.notes ?? fallback}</span>
