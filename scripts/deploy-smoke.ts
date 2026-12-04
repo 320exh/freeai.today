@@ -225,7 +225,10 @@ async function httpChecks(baseUrl: string) {
   }
 
   try {
-    const res = await fetch(baseUrl + "/admin", { redirect: "manual" });
+    const res = await fetch(baseUrl + "/admin", {
+      headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+      redirect: "manual",
+    });
     if (isExpectedUnauthenticatedAdminResponse(res)) {
       pass("admin unauthenticated", `status ${res.status}; admin UI withheld`);
     } else {
@@ -242,7 +245,11 @@ async function httpChecks(baseUrl: string) {
     const bad = `Basic ${Buffer.from(`${user}:wrong-password`).toString("base64")}`;
     const goodStatus = await httpStatus(baseUrl + "/admin", { Authorization: good });
     const badResponse = await fetch(baseUrl + "/admin", {
-      headers: { Authorization: bad },
+      headers: {
+        Authorization: bad,
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+      },
       redirect: "manual",
     });
     goodStatus === 200 ? pass("admin valid-creds", `200`) : fail("admin valid-creds", `got ${goodStatus}`);

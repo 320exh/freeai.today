@@ -511,12 +511,12 @@ the same read-only logic as `npm run collect:health`. The public health-endpoint
 check must succeed without preview credentials. It never prints secrets and is
 non-destructive by default.
 
-Run it from the server (local-origin, behind Caddy) with the app's env loaded:
+Run it from the server (local-origin, behind Caddy) as root. The script reads the protected
+`.env.local` but never prints secret values; do not loosen the file's permissions.
 
 ```bash
 cd /opt/freeai
-set -a && . .env.local && set +a
-npm run smoke:deploy -- --base-url http://localhost:3000
+sudo npm run smoke:deploy -- --base-url http://localhost:3000
 ```
 
 Opt-in, state-changing checks (not needed for a routine health check):
