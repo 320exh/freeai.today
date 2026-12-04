@@ -541,6 +541,25 @@ describe("categorizeChange()", () => {
     expect(categorizeChange(c)).toBe("limit_increased");
   });
 
+  it("does not infer an increase when a rate-limit event has no directional evidence", () => {
+    const c = {
+      id: "test-8",
+      entityType: "availability",
+      entityId: "test-model__test-provider",
+      fieldChanged: "rate_limit_change" as const,
+      oldValue: "verified/available",
+      newValue: "verified/available",
+      changeSource: "automated",
+      sourceUrl: "https://example.com",
+      detectedAt: "2026-08-15",
+      verifiedAt: null,
+      verifiedBy: null,
+      notes: "Changed field(s): rate_limit.",
+    };
+
+    expect(categorizeChange(c)).toBe("limit_changed");
+  });
+
   it("returns null for unrecognized field changes", () => {
     const c = {
       id: "test-7",

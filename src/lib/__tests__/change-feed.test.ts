@@ -17,6 +17,7 @@ vi.mock("@/lib/intelligence", () => ({
     became_paid: { label: "Became paid", icon: "paid", color: "yellow" },
     limit_decreased: { label: "Free limit decreased", icon: "down", color: "orange" },
     limit_increased: { label: "Free limit increased", icon: "up", color: "green" },
+    limit_changed: { label: "Free limit changed", icon: "changed", color: "blue" },
     removed: { label: "Removed", icon: "removed", color: "red" },
     restored: { label: "Restored", icon: "restored", color: "green" },
     provider_changed: { label: "Provider changed", icon: "provider", color: "blue" },

@@ -16,10 +16,11 @@ const FIXTURES = [
   { id: "archive-07", entityId: "model-gamma__provider-c", field: "status_change", oldValue: "paid", newValue: "unavailable" },
   { id: "archive-08", entityId: "model-gamma__provider-c", field: "status_change", oldValue: "unavailable", newValue: "available" },
   { id: "archive-09", entityId: "model-gamma__provider-c", field: "status_change", oldValue: "free tier", newValue: "paid" },
-  { id: "archive-10", entityId: "model-gamma__provider-c", field: "rate_limit_change", oldValue: "100/min", newValue: "200/min" },
+  { id: "archive-10", entityId: "model-gamma__provider-c", field: "rate_limit_change", oldValue: "verified/available", newValue: "verified/available" },
   { id: "archive-11", entityId: "model-gamma__provider-c", field: "pricing_change", oldValue: "free", newValue: "$1 paid" },
   { id: "archive-12", entityId: "model-gamma__provider-c", field: "pricing_change", oldValue: "paid", newValue: "free" },
   { id: "archive-13", entityId: "model-gamma__provider-c", field: "provider_change", oldValue: "provider-c", newValue: "provider-d" },
+  { id: "archive-14", entityId: "model-gamma__provider-c", field: "quota_change", oldValue: "100 requests", newValue: "up to 200 requests" },
 ] as const;
 
 function insertFixtureChanges(): void {

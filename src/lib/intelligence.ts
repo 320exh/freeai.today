@@ -602,6 +602,7 @@ export type ChangeCategory =
   | "became_paid"
   | "limit_decreased"
   | "limit_increased"
+  | "limit_changed"
   | "removed"
   | "restored"
   | "provider_changed";
@@ -611,10 +612,18 @@ export const CHANGE_CATEGORY_META: Record<ChangeCategory, { icon: string; label:
   became_paid: { icon: "💰", label: "Became paid", color: "#fbbf24" },
   limit_decreased: { icon: "📉", label: "Free limit decreased", color: "#fb923c" },
   limit_increased: { icon: "📈", label: "Free limit increased", color: "#34d399" },
+  limit_changed: { icon: "↕", label: "Free limit changed", color: "#60a5fa" },
   removed: { icon: "🔴", label: "Removed", color: "#f87171" },
   restored: { icon: "🟢", label: "Restored", color: "#34d399" },
   provider_changed: { icon: "🔄", label: "Provider changed", color: "#60a5fa" },
 };
+
+function categorizeLimitChange(oldValue: string | null, newValue: string | null): ChangeCategory {
+  const values = `${oldValue ?? ""} ${newValue ?? ""}`.toLowerCase();
+  if (/\b(?:decreas\w*|reduc\w*|cut|lower\w*|down\w*)\b/.test(values)) return "limit_decreased";
+  if (/\b(?:increas\w*|rais\w*|higher|boost\w*|up)\b/.test(values)) return "limit_increased";
+  return "limit_changed";
+}
 
 export function categorizeChange(c: ChangeHistory): ChangeCategory | null {
   const fc = c.fieldChanged ?? "";
@@ -629,11 +638,8 @@ export function categorizeChange(c: ChangeHistory): ChangeCategory | null {
     if (/paid|unavailable/.test(nv) && /free|available|tier/.test(ov)) return "became_paid";
     return "provider_changed";
   }
-  if (fc === "quota_change") {
-    return /decreas|reduced|cut|lower|down/.test(nv + ov) ? "limit_decreased" : "limit_increased";
-  }
-  if (fc === "rate_limit_change") {
-    return /decreas|reduced|cut|lower|down/.test(nv + ov) ? "limit_decreased" : "limit_increased";
+  if (fc === "quota_change" || fc === "rate_limit_change") {
+    return categorizeLimitChange(c.oldValue, c.newValue);
   }
   if (fc === "pricing_change") {
     if (/paid|price|cost/.test(nv) && /free/.test(ov)) return "became_paid";

@@ -642,6 +642,7 @@
           "became_paid",
           "limit_decreased",
           "limit_increased",
+          "limit_changed",
           "removed",
           "restored",
           "provider_changed"

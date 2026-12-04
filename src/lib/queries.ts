@@ -473,7 +473,15 @@ const CLASSIFIED_CHANGES_CTE = `
             OR (new_lower || old_lower) LIKE '%lower%'
             OR (new_lower || old_lower) LIKE '%down%'
           ) THEN 'limit_decreased'
-        WHEN field_changed IN ('quota_change', 'rate_limit_change') THEN 'limit_increased'
+        WHEN field_changed IN ('quota_change', 'rate_limit_change')
+          AND (
+            (new_lower || old_lower) LIKE '%increas%'
+            OR (new_lower || old_lower) LIKE '%rais%'
+            OR (new_lower || old_lower) LIKE '%higher%'
+            OR (new_lower || old_lower) LIKE '%boost%'
+            OR (' ' || new_lower || ' ' || old_lower || ' ') LIKE '% up %'
+          ) THEN 'limit_increased'
+        WHEN field_changed IN ('quota_change', 'rate_limit_change') THEN 'limit_changed'
         WHEN field_changed = 'pricing_change'
           AND (new_lower LIKE '%paid%' OR new_lower LIKE '%price%' OR new_lower LIKE '%cost%')
           AND old_lower LIKE '%free%' THEN 'became_paid'
