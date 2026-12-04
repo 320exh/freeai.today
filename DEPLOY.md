@@ -469,9 +469,15 @@ untouched (Git does not manage them):
 Only for **application source changes**:
 
 ```bash
-npm run build
+sudo npm run build
+sudo chown -R ubuntu:ubuntu .next
 sudo systemctl restart freeai
 ```
+
+On the current host, `.env.local` is intentionally `root:root` with mode `0600`, while the
+`freeai` service runs as `ubuntu`. Build with `sudo` so Next.js can read the environment file;
+then return ownership of the build output to the service account so it can update runtime caches.
+Do not loosen `.env.local` permissions.
 
 Documentation-only or CI-infrastructure commits (e.g. `DEPLOY.md`, `.github/`) do
 **not** require a rebuild or restart — the running app is unaffected.

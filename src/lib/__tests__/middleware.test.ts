@@ -133,7 +133,8 @@ describe("middleware", () => {
       expect(html).toContain("<button type=\"submit\">Preview the site</button>");
       expect(html).toContain('<span class="wordmark">FreeAI<span class="today">.today</span></span>');
       expect(html).toContain('<h1><span class="wordmark hero-wordmark">FreeAI<span class="today">.today</span></span></h1>');
-      expect(html).toContain(".hero-wordmark .today { font-size: 0.42em; padding: 0.05em 0.25em; }");
+      expect(html).toContain("font-size: 0.42em; font-weight: 500;");
+      expect(html).toContain("transform: translateY(0.08em);");
       expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
     }
   });

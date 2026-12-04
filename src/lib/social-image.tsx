@@ -38,14 +38,15 @@ export function renderSocialImage({ entityType, title, detail }: SocialImageData
                 display: "flex",
                 alignItems: "center",
                 marginLeft: "0.16em",
-                padding: "0.12em 0.2em",
+                padding: "0.05em 0.25em",
                 backgroundColor: "#e2f04b",
                 color: "#191814",
                 fontFamily: "ui-monospace, Menlo, Consolas, monospace",
-                fontSize: "0.68em",
+                fontSize: "0.42em",
                 fontWeight: 500,
                 letterSpacing: 0,
                 lineHeight: 1,
+                transform: "translateY(1px)",
               }}
             >
               .today
