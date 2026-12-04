@@ -1,4 +1,4 @@
-import { getVerificationQueue, getHarnessVerificationQueue, getRecentVerificationHistory, getAvailability, detectContradictions, getAllModels, getAllProviders, getAllHarnesses, getStaleCount, getLastCollectorRuns, STALE_THRESHOLD_DAYS, type QueueSeverity, type CollectorRunRow } from "@/lib/queries";
+import { getVerificationQueue, getHarnessVerificationQueue, getRecentVerificationHistory, getAvailability, detectDataQualityIssues, getAllModels, getAllProviders, getAllHarnesses, getStaleCount, getLastCollectorRuns, STALE_THRESHOLD_DAYS, type QueueSeverity, type CollectorRunRow } from "@/lib/queries";
 import { getDataQualityStats } from "@/lib/intelligence";
 import { markVerified, adminVerifyRoute, adminVerifyHarnessCompat, adminRevertVerification, addAvailability, reportChange } from "@/lib/actions";
 import { AccessBadge, ConfidenceBadge, EmptyState, Figure, FigureStrip, FreshnessBadge, PageHeader, SectionHead, Tag } from "@/components/ui";
@@ -46,7 +46,7 @@ export default async function AdminPage({
   const harnessById = new Map(harnesses.map((item) => [item.id, item]));
   const providerById = new Map(providers.map((item) => [item.id, item]));
   const queue = getVerificationQueue({ provider, model, severity });
-  const issues = detectContradictions();
+  const issues = detectDataQualityIssues();
   const stale = getStaleCount();
   const runs = getLastCollectorRuns(10);
   const collectorHealth = getCollectorHealthStatuses();
@@ -75,7 +75,7 @@ export default async function AdminPage({
         <Figure value={models.length} label="Models" />
         <Figure value={providers.length} label="Providers" />
         <Figure value={queue.length} label="Needs verify" tone="warn" />
-        <Figure value={issues.length} label="Contradictions" tone="bad" />
+        <Figure value={issues.filter((issue) => issue.severity !== "info").length} label="Actionable issues" tone="bad" />
         <Figure value={stale} label="Stale (30d+)" tone="alert" />
       </FigureStrip>
 
@@ -320,11 +320,11 @@ export default async function AdminPage({
         )}
       </section>
 
-      {/* Contradictions */}
+      {/* Data quality findings */}
       <section className="flex flex-col gap-3">
-        <SectionHead title="Data Quality · Contradictions" count={issues.length} />
+        <SectionHead title="Data Quality · Findings" count={issues.length} />
         {issues.length === 0 ? (
-          <EmptyState>No contradictions detected.</EmptyState>
+          <EmptyState>No data-quality findings detected.</EmptyState>
         ) : (
           <div className="sheet ruled overflow-hidden">
             {issues.map((i, idx) => (
@@ -341,8 +341,13 @@ export default async function AdminPage({
           </div>
         )}
         <div className="text-[12px] text-[var(--fg-mute)]">
-          <span className="num">Critical {sevCounts.critical} · Warning {sevCounts.warning} · Info {sevCounts.info}</span>
+          <span className="num">Actionable: {sevCounts.critical + sevCounts.warning} · Critical {sevCounts.critical} · Warning {sevCounts.warning} · Informational {sevCounts.info}</span>
         </div>
+        {sevCounts.info > 0 && (
+          <p className="text-[12px] text-[var(--fg-mute)]">
+            Informational findings such as unpublished quota limits remain visible here; they are not classified as contradictions or actionable alerts.
+          </p>
+        )}
       </section>
 
       {/* Data quality (transparency) */}

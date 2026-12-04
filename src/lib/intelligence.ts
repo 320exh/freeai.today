@@ -659,6 +659,7 @@ export interface CategorizedChange {
   sourceUrl: string | null;
   scope: "model" | "provider" | "global";
   providerId: string | null;
+  providerName: string | null;
 }
 
 export function getCategorizedChanges(changes: ChangeHistory[]): CategorizedChange[] {
@@ -691,6 +692,7 @@ export function getCategorizedChanges(changes: ChangeHistory[]): CategorizedChan
           ? entityId.slice(firstSeparator + 2).split("__")[0]
           : null);
     const name = named.get(modelId) ?? modelId;
+    const providerName = providerId ? g.providerMap.get(providerId)?.name ?? providerId : null;
     const scope: CategorizedChange["scope"] = c.fieldChanged === "provider_change" ? "provider" : "model";
     out.push({
       id: c.id,
@@ -707,6 +709,7 @@ export function getCategorizedChanges(changes: ChangeHistory[]): CategorizedChan
       sourceUrl: c.sourceUrl,
       scope,
       providerId,
+      providerName,
     });
   }
   return out;
@@ -724,6 +727,8 @@ export interface FreeTransition {
   entityName: string;
   detectedAt: string;
   category: ChangeCategory;
+  providerId: string | null;
+  providerName: string | null;
   previousAccessType: string | null;
   previousFreeTerms: string | null;
   sourceUrl: string | null;
@@ -748,6 +753,8 @@ export function getNewlyFree(days = 120): FreeTransition[] {
       entityName: c.entityName,
       detectedAt: c.detectedAt,
       category: c.category,
+      providerId: c.providerId,
+      providerName: c.providerName,
       previousAccessType: accessTypeFromValue(c.oldValue),
       previousFreeTerms: c.oldValue,
       sourceUrl: c.sourceUrl,
@@ -769,6 +776,8 @@ export function getRecentlyRemoved(days = 120): FreeTransition[] {
       entityName: c.entityName,
       detectedAt: c.detectedAt,
       category: c.category,
+      providerId: c.providerId,
+      providerName: c.providerName,
       previousAccessType: accessTypeFromValue(c.oldValue),
       previousFreeTerms: c.oldValue,
       sourceUrl: c.sourceUrl,

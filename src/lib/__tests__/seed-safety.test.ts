@@ -56,6 +56,20 @@ describe("seedDatabase is non-destructive (H1)", () => {
     expect(count("providers")).toBeGreaterThan(0);
     expect(count("availability")).toBeGreaterThan(0);
   });
+
+  it("keeps demo availability inactive when seeding a production database", () => {
+    resetDb();
+
+    seedDatabase({ includeDemoAvailability: false });
+
+    expect(count("availability")).toBeGreaterThan(0);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM availability WHERE is_active = 1").get() as { c: number }).c,
+    ).toBe(0);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM change_history").get() as { c: number }).c,
+    ).toBe(0);
+  });
 });
 
 describe("ensureSeeded cannot wipe data (H1)", () => {

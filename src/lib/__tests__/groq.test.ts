@@ -182,12 +182,28 @@ describe("Groq collector output compatibility", () => {
     sink.linkSources(availability!.id, [modelsSrc, rateSrc]);
 
     const db = getDb();
-    const mrow = db.prepare("SELECT * FROM models WHERE id = ?").get("openai/gpt-oss-120b") as any;
-    const arow = db.prepare("SELECT * FROM availability WHERE id = ?").get("openai/gpt-oss-120b__groq") as any;
-    const srcLink = db.prepare("SELECT * FROM availability_sources WHERE availability_id = ?").all("openai/gpt-oss-120b__groq") as any[];
+    const mrow = db.prepare("SELECT * FROM models WHERE id = ?").get("openai/gpt-oss-120b") as
+      | { id: string; name: string }
+      | undefined;
+    const arow = db.prepare("SELECT * FROM availability WHERE id = ?").get("openai/gpt-oss-120b__groq") as
+      | {
+          access_type: string;
+          input_price_per_million: number;
+          output_price_per_million: number;
+          rate_limit_rpm: number;
+          rate_limit_tpm: number;
+          daily_limit: number;
+          requires_payment_method: number;
+          data_origin: string;
+        }
+      | undefined;
+    const srcLink = db
+      .prepare("SELECT * FROM availability_sources WHERE availability_id = ?")
+      .all("openai/gpt-oss-120b__groq") as { availability_id: string; source_id: string; role: string }[];
 
     expect(mrow).toBeTruthy();
     expect(arow).toBeTruthy();
+    if (!arow) throw new Error("Groq availability upsert did not persist a row.");
     expect(arow.access_type).toBe("direct_api");
     expect(arow.input_price_per_million).toBe(0);
     expect(arow.output_price_per_million).toBe(0);
@@ -350,8 +366,15 @@ describe("Groq collector end-to-end dry run", () => {
     expect(report.modelsDiscovered).toBe(GROQ_CATALOG_SNAPSHOT.length);
     expect(report.freeModels).toBe(FREE_IDS.length);
     // Dry run must not create availability rows.
-    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability").get() as any;
+    const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability").get() as { c: number };
     expect(rows.c).toBe(0);
+  });
+
+  it("refuses to persist the frozen fallback when live credentials are missing", async () => {
+    const report = await runGroqCollector({ apiKey: "" });
+    expect(report.status).toBe("failed");
+    expect(report.errorMessage).toMatch(/refusing to persist/i);
+    expect((getDb().prepare("SELECT COUNT(*) AS c FROM availability").get() as { c: number }).c).toBe(0);
   });
 });
 

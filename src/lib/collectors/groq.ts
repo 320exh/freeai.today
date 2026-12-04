@@ -28,11 +28,9 @@ import type { Collector, RawModelListing, RawPricing, NormalizedAvailability } f
 //                    list it as a paid/Developer-tier model, or it is absent
 //                    from the free list with a known paid price).
 //
-// When no GROQ_API_KEY is set (or when either live source fails), the collector
-// falls back to a BUNDLED, FROZEN snapshot (GROQ_FREE_TIER + GROQ_CATALOG_SNAPSHOT)
-// so it runs offline. The snapshot is clearly labeled and its source/date are
-// recorded in every row. Failure of a live source degrades to the frozen
-// snapshot rather than emitting partial/incorrect data — we never invent.
+// A BUNDLED, FROZEN snapshot (GROQ_FREE_TIER + GROQ_CATALOG_SNAPSHOT) remains
+// available for read-only dry runs. A normal run requires live discovery and
+// fails without writing if credentials or either live source are unavailable.
 //
 // Model catalog:   https://console.groq.com/docs/models
 // Pricing:         https://groq.com/pricing
@@ -81,13 +79,13 @@ interface GroqFreeTierEntry {
 }
 
 /**
- * Frozen, offline fallback bundle of Groq's free-tier + pricing + rate limits,
+ * Frozen, offline snapshot bundle of Groq's free-tier + pricing + rate limits,
  * last verified 2026-08-20 against Groq's official Free Plan rate-limits table
  * (console.groq.com/docs/rate-limits, Free Plan tab) and the live /v1/models
- * catalog (13 active models at that time). This bundle is the OFFLINE fallback
- * used when no GROQ_API_KEY is present; the live collector (prepareLive)
- * supersedes it by intersecting the real /v1/models catalog with the parsed Free
- * Plan doc table.
+ * catalog (13 active models at that time). The snapshot is used for dry-run
+ * reporting when no GROQ_API_KEY is present; normal collection requires
+ * prepareLive to intersect the real /v1/models catalog with the parsed Free
+ * Plan document table.
  *
  * A model is FREE only when it appears in Groq's published free-tier table.
  * RPM/TPM/RPD are the documented per-model free-tier ceilings. Monthly caps and
@@ -128,10 +126,9 @@ export const GROQ_FREE_TIER: Record<string, GroqFreeTierEntry> = {
 };
 
 /**
- * Bundled, frozen snapshot of Groq's free-tier model catalog. Used as the source
- * of truth so the collector runs WITHOUT an API key (the live /v1/models
- * endpoint requires a key). Clearly labeled as a snapshot in the run report.
- * Superseded by the live collector when GROQ_API_KEY is present.
+ * Bundled, frozen snapshot of Groq's free-tier model catalog, available for
+ * read-only dry runs without an API key (the live /v1/models endpoint requires
+ * one). Normal collection refuses to persist the snapshot as current availability.
  */
 export const GROQ_CATALOG_SNAPSHOT: GroqModel[] = [
   { name: "groq/compound", displayName: "Compound", description: "Groq compound reasoning model, free on Groq's free tier.", contextWindow: 131072, version: "compound" },

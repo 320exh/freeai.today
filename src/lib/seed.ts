@@ -20,8 +20,10 @@ function reliabilityForSource(s: Source): string {
   return "unverified";
 }
 
-export function seedDatabase(): void {
+export function seedDatabase(options: { includeDemoAvailability?: boolean } = {}): void {
   const db = getDb();
+  const includeDemoAvailability =
+    options.includeDemoAvailability ?? process.env.NODE_ENV !== "production";
 
   const insertProvider = db.prepare(`
     INSERT OR IGNORE INTO providers
@@ -68,7 +70,7 @@ export function seedDatabase(): void {
     );
   }
 
-const insertAvail = db.prepare(`
+  const insertAvail = db.prepare(`
     INSERT OR IGNORE INTO availability
     (id,model_id,provider_id,harness_id,access_type,free_quota_value,free_quota_unit,free_quota_period,
      rate_limit_rpm,rate_limit_tpm,daily_limit,monthly_limit,input_price_per_million,output_price_per_million,
@@ -77,15 +79,15 @@ const insertAvail = db.prepare(`
      verification_method,verification_confidence,verification_notes,data_origin,collection_mode,expires_at,verified_by)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `);
-   for (const a of AVAILABILITY as Availability[]) {
-     insertAvail.run(
-       a.id, a.modelId, a.providerId, a.harnessId ?? null, a.accessType, a.freeQuotaValue, a.freeQuotaUnit, a.freeQuotaPeriod,
-       a.rateLimitRpm, a.rateLimitTpm, a.dailyLimit, a.monthlyLimit, a.inputPricePerMillion, a.outputPricePerMillion,
-       a.currency, bool(a.requiresApiKey), bool(a.requiresPaymentMethod), bool(a.paymentRequirementKnown), bool(a.requiresSignup), j(a.geographicRestrictions),
-       a.apiFormat, a.customEndpointUrl, a.status, bool(a.isActive), a.sourceUrl, a.sourceTitle, a.sourceType,
-       a.lastVerifiedAt, a.verificationMethod, a.verificationConfidence, a.verificationNotes, a.dataOrigin ?? "seed", a.collectionMode ?? "seed", a.expiresAt ?? null, null
-     );
-   }
+  for (const a of AVAILABILITY as Availability[]) {
+    insertAvail.run(
+      a.id, a.modelId, a.providerId, a.harnessId ?? null, a.accessType, a.freeQuotaValue, a.freeQuotaUnit, a.freeQuotaPeriod,
+      a.rateLimitRpm, a.rateLimitTpm, a.dailyLimit, a.monthlyLimit, a.inputPricePerMillion, a.outputPricePerMillion,
+      a.currency, bool(a.requiresApiKey), bool(a.requiresPaymentMethod), bool(a.paymentRequirementKnown), bool(a.requiresSignup), j(a.geographicRestrictions),
+      a.apiFormat, a.customEndpointUrl, a.status, bool(a.isActive && includeDemoAvailability), a.sourceUrl, a.sourceTitle, a.sourceType,
+      a.lastVerifiedAt, a.verificationMethod, a.verificationConfidence, a.verificationNotes, a.dataOrigin ?? "seed", a.collectionMode ?? "seed", a.expiresAt ?? null, null
+    );
+  }
 
   const insertSource = db.prepare(`
     INSERT OR IGNORE INTO sources
@@ -133,10 +135,12 @@ const insertAvail = db.prepare(`
     (id,entity_type,entity_id,field_changed,old_value,new_value,change_source,source_url,detected_at,verified_at,verified_by,notes)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
   `);
-  for (const ch of CHANGES as ChangeHistory[]) {
-    insertChange.run(
-      ch.id, ch.entityType, ch.entityId, ch.fieldChanged, ch.oldValue, ch.newValue, ch.changeSource,
-      ch.sourceUrl, ch.detectedAt, ch.verifiedAt, ch.verifiedBy ?? null, ch.notes
-    );
+  if (includeDemoAvailability) {
+    for (const ch of CHANGES as ChangeHistory[]) {
+      insertChange.run(
+        ch.id, ch.entityType, ch.entityId, ch.fieldChanged, ch.oldValue, ch.newValue, ch.changeSource,
+        ch.sourceUrl, ch.detectedAt, ch.verifiedAt, ch.verifiedBy ?? null, ch.notes
+      );
+    }
   }
 }

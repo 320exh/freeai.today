@@ -113,10 +113,9 @@ export const GEMINI_FREE_TIER: Record<string, GeminiFreeTierEntry> = {
 };
 
 /**
- * Bundled, frozen snapshot of the official Gemini model catalog. Used as a
- * fallback so the collector runs WITHOUT an API key (the live models.list
- * endpoint requires a key). This snapshot is clearly labeled as a snapshot in
- * the run report; real deployments should set GEMINI_API_KEY for live discovery.
+ * Bundled, frozen snapshot of the official Gemini model catalog. Available for
+ * read-only dry runs without an API key (the live models.list endpoint requires
+ * a key); normal collection refuses to persist it as current availability.
  */
 export const GEMINI_CATALOG_SNAPSHOT: GeminiModel[] = [
   { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", description: "Fast multimodal model with a free tier.", inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"], version: "2.5" },

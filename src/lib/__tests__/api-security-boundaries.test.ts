@@ -107,6 +107,7 @@ describe("API Route Security Boundaries", () => {
         },
       ]),
       detectContradictions: vi.fn().mockReturnValue([]),
+      detectDataQualityIssues: vi.fn().mockReturnValue([]),
     }));
   });
 
@@ -323,6 +324,7 @@ describe("API Route Security Boundaries", () => {
       expect(json).toHaveProperty("count");
       expect(json).toHaveProperty("queue");
       expect(json).toHaveProperty("contradictions");
+      expect(json).toHaveProperty("dataIssues");
     });
   });
 });

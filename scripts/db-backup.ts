@@ -1,4 +1,5 @@
 import path from "node:path";
+import { chmodSync } from "node:fs";
 import { backupDatabase, configuredDatabasePath } from "./db-tools";
 
 function usage(): void {
@@ -24,6 +25,11 @@ function main(args: string[]): void {
   }
 
   const result = backupDatabase(configuredDatabasePath(), outputPath);
+  try {
+    chmodSync(result, 0o600);
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+  }
   console.log(`Consistent SQLite backup created: ${result}`);
 }
 

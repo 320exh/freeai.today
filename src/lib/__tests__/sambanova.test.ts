@@ -177,7 +177,7 @@ describe("SambaNova collector persistence and failure safety", () => {
     expect(report.status).toBe("success");
     expect(report.modelsDiscovered).toBe(SAMBANOVA_CATALOG_SNAPSHOT.length);
     expect(report.freeModels).toBe(2);
-    expect(report.warnings.join(" ")).toContain("bundled official model snapshot");
+    expect(report.warnings.join(" ")).toContain("bundled official snapshot");
     expect(row(getDb().prepare("SELECT COUNT(*) AS count FROM availability").get()).count).toBe(0);
     expect(row(getDb().prepare("SELECT COUNT(*) AS count FROM sources").get()).count).toBe(0);
   });
@@ -247,21 +247,39 @@ describe("SambaNova collector persistence and failure safety", () => {
     expect(row(db.prepare("SELECT COUNT(*) AS count FROM change_history").get()).count).toBe(historyBefore);
   });
 
-  it("upgrades frozen snapshot rows to live mode and records current catalog metadata changes", async () => {
-    const noNetwork = (() => {
-      throw new Error("snapshot mode must not request a provider catalog");
-    }) as unknown as FetchLike;
-    await runSambaNovaCollector({
+  it("does not persist the frozen fallback, then imports live catalog metadata", async () => {
+    const frozenFallback = await runSambaNovaCollector({
       apiKey: "",
-      fetchImpl: noNetwork,
       now: new Date("2026-12-03T12:00:00.000Z"),
     });
-
+    expect(frozenFallback.status).toBe("failed");
+    expect(frozenFallback.errorMessage).toMatch(/refusing to persist/i);
     const db = getDb();
     expect(
-      row(db.prepare("SELECT * FROM availability WHERE id = ?").get("gpt-oss-120b__sambanova"))
-        .collection_mode,
-    ).toBe("frozen");
+      row(db.prepare("SELECT COUNT(*) AS count FROM availability WHERE provider_id = ?").get(SAMBANOVA_PROVIDER_ID))
+        .count,
+    ).toBe(0);
+
+    db.prepare(`
+      INSERT INTO availability (
+        id, model_id, provider_id, access_type, status, is_active, source_url,
+        last_verified_at, verification_method, verification_confidence,
+        data_origin, collection_mode
+      ) VALUES (
+        'gpt-oss-120b__sambanova', 'gpt-oss-120b', 'sambanova',
+        'direct_api', 'available', 0, 'https://docs.sambanova.ai/models',
+        '2026-08-15', 'manual', 'likely', 'seed', 'frozen'
+      )
+    `).run();
+    const firstLive = await runSambaNovaCollector({
+      apiKey: "local-test-key",
+      fetchImpl: liveFetch(),
+      now: new Date("2026-12-03T12:05:00.000Z"),
+    });
+    expect(firstLive.reactivatedFreeRoutes).toContain("gpt-oss-120b__sambanova");
+    expect(
+      row(db.prepare("SELECT * FROM availability WHERE id = ?").get("gpt-oss-120b__sambanova")),
+    ).toMatchObject({ is_active: 1, data_origin: "live_collector", collection_mode: "live" });
 
     const changedCatalog = LIVE_MODELS.map((model) =>
       model.id === "gpt-oss-120b"
@@ -271,7 +289,7 @@ describe("SambaNova collector persistence and failure safety", () => {
     const report = await runSambaNovaCollector({
       apiKey: "local-test-key",
       fetchImpl: liveFetch(changedCatalog),
-      now: new Date("2026-12-03T12:05:00.000Z"),
+      now: new Date("2026-12-03T12:10:00.000Z"),
     });
 
     expect(report.status).toBe("success");

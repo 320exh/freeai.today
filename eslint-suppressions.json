@@ -14,11 +14,6 @@
       "count": 1
     }
   },
-  "src/lib/__tests__/groq.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
   "src/lib/__tests__/openrouter-hardening.test.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 20

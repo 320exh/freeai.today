@@ -53,7 +53,9 @@ function TransitionList({
                   <span className="font-semibold text-[14px] truncate">{model?.name ?? t.entityName ?? t.modelId}</span>
                   <span className="num text-[11px] text-[var(--fg-mute)] ml-auto shrink-0">{daysAgo(t.detectedAt)}</span>
                 </span>
-                <span className="block text-[12.5px] text-[var(--fg-dim)] mt-0.5">{t.notes ?? fallback}</span>
+                <span className="block text-[12px] text-[var(--fg-dim)] mt-0.5">
+                  {t.providerName ? `via ${t.providerName} · ` : ""}{t.notes ?? fallback}
+                </span>
               </span>
             </Link>
           </li>
@@ -162,11 +164,11 @@ export default function DashboardPage() {
       <section className="grid lg:grid-cols-2 gap-x-8 gap-y-10">
         <div className="flex flex-col gap-3">
           <SectionHead title="Newly free" desc="Free routes detected in the last 30 days." href="/changes?cat=became_free" linkLabel="All" />
-          <TransitionList items={newlyFree} sign="+" tone="ok" empty="No models became free recently." fallback="New free route detected." />
+          <TransitionList items={newlyFree} sign="+" tone="ok" empty="No free routes became free recently." fallback="New free route detected." />
         </div>
         <div className="flex flex-col gap-3">
           <SectionHead title="Recently removed" desc="Free routes that ended in the last 30 days." href="/changes?cat=removed" linkLabel="All" />
-          <TransitionList items={recentlyRemoved} sign="−" tone="bad" empty="No models were removed recently." fallback="Free route removed." />
+          <TransitionList items={recentlyRemoved} sign="−" tone="bad" empty="No free routes were removed recently." fallback="Free route removed." />
         </div>
       </section>
 

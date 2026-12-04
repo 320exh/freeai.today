@@ -559,6 +559,25 @@ describe("categorizeChange()", () => {
     
     expect(categorizeChange(c)).toBeNull();
   });
+
+  it("does not classify a maintenance unlisting audit as a provider removal", () => {
+    const c = {
+      id: "maintenance-1",
+      entityType: "availability",
+      entityId: "test-model__test-provider",
+      fieldChanged: "listing_deactivated" as const,
+      oldValue: JSON.stringify({ isActive: true }),
+      newValue: JSON.stringify({ isActive: false, reason: "not-live-verified" }),
+      changeSource: "maintenance",
+      sourceUrl: "https://example.com",
+      detectedAt: new Date().toISOString(),
+      verifiedAt: null,
+      verifiedBy: null,
+      notes: "Unlisted because no live collector evidence was available.",
+    };
+
+    expect(categorizeChange(c)).toBeNull();
+  });
 });
 
 describe("dashboard transition model IDs", () => {

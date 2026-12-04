@@ -117,7 +117,14 @@ function envFileHasVar(file: string, name: string): boolean {
 
 function envCheck(unit: string) {
   const required = ["ADMIN_PASSWORD_HASH"];
-  const optional = ["ADMIN_USERNAME", "SITE_URL", "GEMINI_API_KEY", "FREEAI_DB_PATH"];
+  const optional = [
+    "ADMIN_USERNAME",
+    "SITE_URL",
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "SAMBANOVA_API_KEY",
+    "FREEAI_DB_PATH",
+  ];
 
   // Where the deployed service actually sources its environment from.
   const envFiles = serviceEnvFiles(unit);

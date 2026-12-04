@@ -17,6 +17,7 @@
     "test:e2e:seed": "tsx scripts/seed-e2e-db.ts",
     "db:backup": "tsx scripts/db-backup.ts",
     "db:restore": "tsx scripts/db-restore.ts",
+    "catalog:unlist-seed-routes": "tsx scripts/unlist-seed-routes.ts",
     "collect:openrouter": "tsx src/lib/collectors/cli.ts --collector=openrouter",
     "collect:openrouter:dry": "tsx src/lib/collectors/cli.ts --collector=openrouter --dry-run",
     "collect:gemini": "tsx src/lib/collectors/cli.ts --collector=gemini",

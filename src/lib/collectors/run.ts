@@ -95,6 +95,39 @@ function uid(prefix: string): string {
   return `${prefix}-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function rejectSnapshotWrite(
+  sink: DbCollectorSink,
+  report: CollectorRunReport,
+  message: string,
+): CollectorRunReport {
+  report.status = "failed";
+  report.errorMessage = message;
+  report.errors.push(message);
+  report.modelsDiscovered = 0;
+  report.freeModels = 0;
+  report.finishedAt = new Date().toISOString();
+  sink.recordRun({
+    id: uid("run"),
+    collector: report.collector,
+    startedAt: report.startedAt,
+    finishedAt: report.finishedAt,
+    status: "failed",
+    dryRun: false,
+    modelsDiscovered: 0,
+    freeModels: 0,
+    modelsAdded: 0,
+    modelsChanged: 0,
+    modelsRemoved: 0,
+    freeRoutesAdded: 0,
+    freeRoutesRemoved: 0,
+    errorCount: report.errors.length,
+    warningCount: report.warnings.length,
+    errorMessage: message,
+    summary: JSON.stringify(report, null, 2),
+  });
+  return report;
+}
+
 /**
  * Run the OpenRouter collector end-to-end.
  *
@@ -361,10 +394,9 @@ function externalIdFromGeminiAvailId(aid: string): string {
  * Run the Google Gemini / AI Studio collector end-to-end, using the exact same
  * failure-safety and idempotency guarantees as runOpenRouterCollector.
  *
- * The live `models.list` endpoint requires an API key. When no key is available
- * (opts.apiKey / GEMINI_API_KEY), the collector falls back to the bundled,
- * clearly-labeled official snapshot so it is runnable in any environment. A
- * warning is recorded in that case.
+ * The live `models.list` endpoint requires an API key. Without one, the bundled
+ * official snapshot is available for read-only dry runs; a normal run fails
+ * rather than persisting frozen data as current availability.
  */
 export async function runGeminiCollector(opts: RunOptions = {}): Promise<CollectorRunReport> {
   const now = opts.now ?? new Date();
@@ -413,7 +445,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
       rawModels = await collector.fetchCatalog(fetchOpts);
     } else {
       report.warnings.push(
-        "No GEMINI_API_KEY set — using the bundled official model snapshot instead of live discovery."
+        "No GEMINI_API_KEY set — bundled official snapshot is available for dry runs only."
       );
       rawModels = GEMINI_CATALOG_SNAPSHOT;
     }
@@ -486,6 +518,13 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   }
 
   const isFrozen = !apiKey;
+  if (isFrozen && !dryRun) {
+    return rejectSnapshotWrite(
+      sink,
+      report,
+      "Live Gemini discovery is unavailable; refusing to persist the bundled frozen snapshot as current availability.",
+    );
+  }
 
   const normalized: NormalizedModel<GeminiModel>[] = [];
   for (const raw of rawModels) {
@@ -635,10 +674,9 @@ function externalIdFromGroqAvailId(aid: string): string {
  * Run the Groq collector end-to-end, using the same failure-safety and
  * idempotency guarantees as the OpenRouter / Gemini runners.
  *
- * Groq's live `/v1/models` endpoint requires an API key. This prototype uses the
- * bundled, clearly-labeled GROQ_CATALOG_SNAPSHOT (transcribed from Groq's
- * official free-tier / pricing / rate-limits docs) so it runs WITHOUT a key. A
- * warning is recorded to make the snapshot source explicit.
+ * Groq's live `/v1/models` endpoint requires an API key. The bundled
+ * GROQ_CATALOG_SNAPSHOT is available for read-only dry runs only; a normal run
+ * requires live discovery and must not refresh active routes from a snapshot.
  */
 export async function runGroqCollector(opts: RunOptions = {}): Promise<CollectorRunReport> {
   const now = opts.now ?? new Date();
@@ -684,14 +722,28 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
         rawModels = collector.getCatalogModels();
       } else {
         report.warnings.push(
-          `Live Groq discovery failed (${prepared.error ?? "unknown"}) — using the bundled official snapshot.`
+          `Live Groq discovery failed (${prepared.error ?? "unknown"}) — bundled snapshot is available for dry runs only.`
         );
+        if (!dryRun) {
+          return rejectSnapshotWrite(
+            sink,
+            report,
+            "Live Groq discovery failed; refusing to persist the bundled frozen snapshot as current availability.",
+          );
+        }
         rawModels = GROQ_CATALOG_SNAPSHOT;
       }
     } else {
       report.warnings.push(
-        "No GROQ_API_KEY set — using the bundled official model snapshot instead of live discovery."
+        "No GROQ_API_KEY set — bundled official snapshot is available for dry runs only."
       );
+      if (!dryRun) {
+        return rejectSnapshotWrite(
+          sink,
+          report,
+          "No GROQ_API_KEY set; refusing to persist the bundled frozen snapshot as current availability.",
+        );
+      }
       rawModels = GROQ_CATALOG_SNAPSHOT;
     }
   } catch (err) {
@@ -913,7 +965,8 @@ function externalIdFromSambaNovaAvailId(availabilityId: string): string {
 /**
  * Run the SambaNova collector. Free eligibility and quotas are fetched from the
  * official Free Tier table and intersected with the authenticated model catalog.
- * Without a key, an explicitly warned frozen official-doc snapshot is used.
+ * Without a key, the bundled official-doc snapshot is available only for a
+ * read-only dry run; normal collection fails without writing it to availability.
  * A live-source failure records a failed run and leaves model/route data intact.
  */
 export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<CollectorRunReport> {
@@ -965,8 +1018,15 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
       rawModels = collector.getCatalogModels();
     } else {
       report.warnings.push(
-        `No SAMBANOVA_API_KEY set — using the bundled official model snapshot from ${SAMBANOVA_SNAPSHOT_DATE}; catalog discovery is not live.`,
+        `No SAMBANOVA_API_KEY set — bundled official snapshot from ${SAMBANOVA_SNAPSHOT_DATE} is available for dry runs only.`,
       );
+      if (!dryRun) {
+        return rejectSnapshotWrite(
+          sink,
+          report,
+          "No SAMBANOVA_API_KEY set; refusing to persist the bundled frozen snapshot as current availability.",
+        );
+      }
       rawModels = SAMBANOVA_CATALOG_SNAPSHOT;
     }
   } catch (error) {

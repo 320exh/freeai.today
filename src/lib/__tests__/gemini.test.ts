@@ -184,19 +184,27 @@ describe("Gemini runGeminiCollector", () => {
   beforeEach(() => resetDb());
   afterEach(() => resetDb());
 
-  it("discovers catalog models and imports only the free ones (snapshot fallback when no key)", async () => {
-    const report = await runGeminiCollector({});
+  it("reports the frozen model snapshot in a read-only dry run without writing it", async () => {
+    const report = await runGeminiCollector({ dryRun: true });
     expect(report.status).toBe("success");
     expect(report.modelsDiscovered).toBe(GEMINI_CATALOG_SNAPSHOT.length);
     // gemini-3.1-pro-preview is paid-only, so it is excluded.
     expect(report.freeModels).toBeGreaterThan(0);
     expect(report.freeModels).toBeLessThan(report.modelsDiscovered);
     expect(report.warnings.some((w) => /snapshot/i.test(w))).toBe(true);
-    expect(report.freeRoutesAdded).toBe(report.freeModels);
+    expect(report.newFreeRoutes).toHaveLength(report.freeModels);
 
     const rows = getDb().prepare("SELECT * FROM availability WHERE provider_id = ? AND is_active = 1").all(GEMINI_PROVIDER_ID);
-    expect(rows.length).toBe(report.freeModels);
-    expect(rows.every((r) => r.access_type === "direct_api")).toBe(true);
+    expect(rows).toHaveLength(0);
+  });
+
+  it("does not persist the frozen snapshot as current data when live credentials are missing", async () => {
+    const report = await runGeminiCollector({ apiKey: "" });
+
+    expect(report.status).toBe("failed");
+    expect(report.errorMessage).toMatch(/refusing to persist/i);
+    expect(getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ?").get(GEMINI_PROVIDER_ID)?.c).toBe(0);
+    expect(getDb().prepare("SELECT status FROM collector_runs WHERE collector = ?").get(GEMINI_PROVIDER_ID)?.status).toBe("failed");
   });
 
   it("uses a live fetch when an apiKey + fetchImpl are supplied", async () => {
@@ -209,7 +217,7 @@ describe("Gemini runGeminiCollector", () => {
   });
 
   it("links every imported route to all four official sources", async () => {
-    await runGeminiCollector({});
+    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch(GEMINI_CATALOG_SNAPSHOT) });
     const routes = getDb()
       .prepare("SELECT id FROM availability WHERE provider_id = ? AND is_active = 1")
       .all(GEMINI_PROVIDER_ID);
@@ -226,8 +234,9 @@ describe("Gemini runGeminiCollector", () => {
   });
 
   it("is idempotent: a second identical run adds nothing", async () => {
-    const r1 = await runGeminiCollector({});
-    const r2 = await runGeminiCollector({});
+    const options = { apiKey: "k", fetchImpl: catalogFetch(GEMINI_CATALOG_SNAPSHOT) };
+    const r1 = await runGeminiCollector(options);
+    const r2 = await runGeminiCollector(options);
     expect(r2.modelsAdded).toBe(0);
     expect(r2.freeRoutesAdded).toBe(0);
     expect(r2.modelsChanged).toBe(0);

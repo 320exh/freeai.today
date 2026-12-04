@@ -50,8 +50,11 @@ See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-rou
   `https://example.com`). In production this is set to `https://freeai.today`.
   The canonical hostname is the apex `freeai.today`; both `www.freeai.today` and
   `freemodelwatch.freeai.today` return a 301 redirect to `https://freeai.today/`.
-- `GEMINI_API_KEY` — enables live Google Gemini discovery; without it the Gemini collector
-  falls back to the bundled official snapshot.
+- `GEMINI_API_KEY` — required for live Google Gemini collection writes. Without it, the
+  bundled official snapshot is available for read-only dry runs; normal collection fails
+  without changing route data.
+- `GROQ_API_KEY` and `SAMBANOVA_API_KEY` — required for live discovery by their respective
+  collectors. Bundled snapshots are dry-run-only and are never persisted as current routes.
 - `FREEAI_DB_PATH` — absolute path to the SQLite file (default `<cwd>/data/freeai.db`). Keep
   the default unless you redirect the whole `data/` volume; the scheduler lock file lives
   next to it.
@@ -82,6 +85,22 @@ seeded database, set `FREEAI_DB_PATH` to a different temporary target, restore w
 perform the drill against the production database. The automated drill is
 `npm test -- src/lib/__tests__/db-tools.test.ts`; it seeds only a temporary database, exercises
 backup during an open write transaction, and checks integrity and row counts after restore.
+
+For seed/frozen catalog remediation, take a database backup before live collection, then run the
+collectors before considering unsupported rows for unlisting:
+
+```bash
+npm run db:backup
+flock -n data/.collect.lock npm run collect:all
+flock -n data/.collect.lock npm run catalog:unlist-seed-routes       # read-only plan
+flock -n data/.collect.lock npm run catalog:unlist-seed-routes -- --apply
+```
+
+The `--apply` command creates and validates another private backup immediately before the
+change, sets eligible active seed/frozen routes inactive, appends an audit row, and preserves
+their original status, verification labels, source links, and prior history. It does not turn
+them into “removed” provider events or delete records. Run from `/opt/freeai` with the normal
+production environment; do not skip the live collector pass.
 
 > `OPENROUTER_API_KEY` is listed in `.env.example` but is **not** read by the code
 > (OpenRouter is fetched from its public API). It can be omitted.

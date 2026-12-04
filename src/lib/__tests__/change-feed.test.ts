@@ -41,6 +41,7 @@ const changes: CategorizedChange[] = [
     sourceUrl: "https://example.com/source",
     scope: "model",
     providerId: "openrouter",
+    providerName: "OpenRouter",
   },
   {
     id: "change-2",
@@ -57,6 +58,7 @@ const changes: CategorizedChange[] = [
     sourceUrl: null,
     scope: "provider",
     providerId: "google",
+    providerName: "Google AI",
   },
 ];
 

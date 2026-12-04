@@ -1220,7 +1220,7 @@ export interface DataIssue {
   message: string;
 }
 
-export function detectContradictions(): DataIssue[] {
+export function detectDataQualityIssues(): DataIssue[] {
   ensureSeeded();
   const issues: DataIssue[] = [];
   const providers = getAllProviders();
@@ -1318,6 +1318,11 @@ export function detectContradictions(): DataIssue[] {
   }
 
   return issues;
+}
+
+/** Return only actionable findings; informational completeness gaps are not contradictions. */
+export function detectContradictions(): DataIssue[] {
+  return detectDataQualityIssues().filter((issue) => issue.severity !== "info");
 }
 
 // ---------------------------------------------------------------------------
@@ -1557,7 +1562,11 @@ export function getDashboardStats(): DashboardStats {
   const harnessFreeModelIds = new Set(hcAll.filter((h) => h.freeStatus === "free").map((h) => h.modelId));
   const harnessFreeModels = views.filter((v) => harnessFreeModelIds.has(v.id)).length;
 
-  const changes = getChanges(50);
+  // Keep maintenance audit rows from pushing real route transitions out of the
+  // latest-50 activity window shown on the dashboard.
+  const changes = getChanges(500)
+    .filter((change) => change.fieldChanged !== "listing_deactivated")
+    .slice(0, 50);
   const isRecent = (d: string) => Date.now() - new Date(d).getTime() < 120 * 86400000;
   const newlyFree = changes.filter((c) => isRecent(c.detectedAt) && (c.fieldChanged === "added" || (c.fieldChanged === "status_change" && /free|limited|tier/i.test(c.newValue ?? ""))));
   const recentlyRemoved = changes.filter((c) => isRecent(c.detectedAt) && (c.fieldChanged === "removed" || (c.fieldChanged === "status_change" && /unavailable/i.test(c.newValue ?? ""))));
@@ -1573,13 +1582,11 @@ export function getDashboardStats(): DashboardStats {
   const alerts: DashboardStats["alerts"] = [];
   if (frozenCount > 0) alerts.push({ level: "seed", text: `${frozenCount} free routes are frozen collector fallback — not live-verified.`, href: "/admin" });
   if (seedCount > 0) alerts.push({ level: "seed", text: `${seedCount} free routes are curated demo/seed data — not live-verified.`, href: "/admin" });
-  if (newlyFree.length) alerts.push({ level: "new", text: `${newlyFree.length} model(s) became free recently.`, href: "/changes" });
-  if (recentlyRemoved.length) alerts.push({ level: "down", text: `${recentlyRemoved.length} model(s) lost free access recently.`, href: "/changes" });
   const staleCount = getStaleCount();
   if (staleCount) alerts.push({ level: "warn", text: `${staleCount} verified route(s) haven't been re-checked in ${STALE_THRESHOLD_DAYS}+ days.`, href: "/admin" });
   const unverified = views.filter((v) => v.bestConfidence === "unverified").length;
   if (unverified) alerts.push({ level: "info", text: `${unverified} free routes are marked unverified — verify before relying.` });
-  if (issues.length) alerts.push({ level: "warn", text: `${issues.length} data contradiction(s) detected in the dataset.`, href: "/admin" });
+  if (issues.length) alerts.push({ level: "warn", text: `${issues.length} actionable data-quality issue(s) detected.`, href: "/admin" });
 
   return {
     totalFreeModels: views.length,
