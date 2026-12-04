@@ -243,7 +243,7 @@ SMOKE_ADMIN_PASSWORD='<admin password>' npm run smoke:deploy -- --base-url https
 
 It reports PASS/FAIL/SKIP for: required/optional env config, public endpoint availability,
 database health and collector freshness, `/admin` withholding its admin UI without valid
-credentials (an admin Basic Auth challenge), admin auth
+credentials (HTTP 401), admin auth
 with valid/invalid credentials (when `SMOKE_ADMIN_PASSWORD` is set), the `collect:all`
 exit-code contract (`--collector`), systemd unit/timer structure and activity (`--unit freeai`),
 and DB persistence across a web restart (`--restart`). Non-destructive by default.
