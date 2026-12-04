@@ -107,7 +107,7 @@ const password = 'your-strong-password';
 "
 ```
 
-- See [SECURITY.md](SECURITY.md) for the current preview-gate behavior and exact
-  admin-protected surfaces. Keep the preview gate active unless the owner explicitly approves
-  a change.
+- See [SECURITY.md](SECURITY.md) for the current public access model and exact
+  admin-protected surfaces. The optional preview gate is archived in
+  [PRIVATE_PREVIEW_MODE.md](PRIVATE_PREVIEW_MODE.md).
 - **Never deploy without HTTPS** — Basic Auth sends credentials on every request.

@@ -347,36 +347,36 @@ describe("Middleware Security Boundaries", () => {
     return new NextRequest(url, { method: "GET", headers });
   }
 
-  it("/admin without credentials shows the public construction screen", async () => {
+  it("/admin without credentials returns an admin challenge", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin");
     const res = await middleware(req);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("/admin/ without credentials shows the public construction screen", async () => {
+  it("/admin/ without credentials returns an admin challenge", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/");
     const res = await middleware(req);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("/admin/verify without credentials shows the public construction screen", async () => {
+  it("/admin/verify without credentials returns an admin challenge", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/verify");
     const res = await middleware(req);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("/admin/nested/path without credentials shows the public construction screen", async () => {
+  it("/admin/nested/path without credentials returns an admin challenge", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin/some/nested/path");
     const res = await middleware(req);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
   it("/admin with valid credentials allows request", async () => {
@@ -394,17 +394,17 @@ describe("Middleware Security Boundaries", () => {
     expect(res.status).toBe(200);
   });
 
-  it("/admin with invalid credentials shows the public construction screen", async () => {
+  it("/admin with invalid credentials returns an admin challenge", async () => {
     const { middleware } = await import("@/middleware");
     const req = createMiddlewareRequest("/admin", "Basic d3Jvbmc6d3Jvbmc=");
     const res = await middleware(req);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("middleware matcher covers the whole site for the temporary private preview gate", async () => {
-    // The temporary gate must cover every page and API route. Admin APIs still
-    // enforce their own Basic Auth inside the route handlers.
+  it("middleware matcher keeps admin auth, API limits, and request IDs site-wide", async () => {
+    // Request correlation and public API limits apply to all routes; admin
+    // pages and APIs retain their existing Basic Auth protections.
     const { config } = await import("@/middleware");
     expect(config.matcher).toEqual(["/:path*"]);
   });

@@ -14,21 +14,7 @@ async function callMiddleware(pathname: string, opts: {
 } = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   if (opts.ip !== undefined && opts.ip !== null) headers["cf-connecting-ip"] = opts.ip;
-  const isAdminProtectedPath =
-    pathname === "/admin" ||
-    pathname.startsWith("/admin/") ||
-    pathname === "/api/verification-queue" ||
-    pathname === "/api/admin" ||
-    pathname.startsWith("/api/admin/");
-  if (!isAdminProtectedPath) {
-    if (opts.authHeader === undefined) {
-      headers["authorization"] = `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`;
-    } else if (opts.authHeader) {
-      headers["authorization"] = opts.authHeader;
-    }
-  } else if (opts.authHeader) {
-    headers["authorization"] = opts.authHeader;
-  }
+  if (opts.authHeader) headers["authorization"] = opts.authHeader;
   Object.assign(headers, opts.extraHeaders ?? {});
   const req = new NextRequest(`https://freeai.today${pathname}`, {
     method: opts.method ?? "GET",
@@ -90,10 +76,9 @@ describe("middleware", () => {
     expect(response.headers.get("x-middleware-request-x-request-id")).toBe(requestId);
   });
 
-  it("logs early API responses with the same response request ID", async () => {
+  it("logs unauthenticated admin API responses with the same response request ID", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    const response = await callMiddleware("/api/health", {
-      authHeader: null,
+    const response = await callMiddleware("/api/verification-queue", {
       extraHeaders: { "x-request-id": "client-chosen-id" },
     });
     const requestId = response.headers.get("x-request-id");
@@ -107,13 +92,14 @@ describe("middleware", () => {
     expect(record).toMatchObject({
       level: "info",
       requestId,
-      route: "/api/health",
+      route: "/api/verification-queue",
       status: 401,
     });
     expect(typeof record?.durationMs).toBe("number");
   });
 
-  it("shows the construction page with an unlock button on every public page path", async () => {
+  it("passes public page paths without the archived preview gate", async () => {
+    expect(process.env.PREVIEW_PASSCODE).toBe("test-preview-passcode");
     const paths = [
       "/",
       "/dashboard",
@@ -127,56 +113,21 @@ describe("middleware", () => {
     for (const path of paths) {
       const res = await callMiddleware(path, { authHeader: null });
       expect(res.status).toBe(200);
-      expect(res.headers.get("Content-Type")).toContain("text/html");
-      const html = await res.text();
-      expect(html).toContain("This site is under construction.");
-      expect(html).toContain("<button type=\"submit\">Preview the site</button>");
-      expect(html).toContain('<span class="wordmark">FreeAI<span class="today">.today</span></span>');
-      expect(html).toContain('<h1><span class="wordmark hero-wordmark">FreeAI<span class="today">.today</span></span></h1>');
-      expect(html).toContain("font-size: 0.42em; font-weight: 500;");
-      expect(html).toContain("transform: translateY(0.08em);");
-      expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+      expect(res.headers.get("x-middleware-next")).toBe("1");
+      expect(res.headers.get("WWW-Authenticate")).toBeNull();
     }
   });
 
-  it("uses a root Basic Auth challenge from the construction-page button and returns to the requested path", async () => {
-    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
-    const rejected = await callMiddleware("/?preview=unlock&returnTo=%2Fmodels%3Fq%3Dfree", {
-      authHeader: invalidAuth,
+  it("ignores preview-unlock query parameters even when a passcode is configured", async () => {
+    const response = await callMiddleware("/?preview=unlock&returnTo=%2Fdashboard", {
+      authHeader: null,
     });
-    expect(rejected.status).toBe(401);
-    expect(rejected.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
-
-    const accepted = await callMiddleware("/?preview=unlock&returnTo=%2Fmodels%3Fq%3Dfree");
-    expect(accepted.status).toBe(307);
-    expect(accepted.headers.get("Location")).toBe("https://freeai.today/models?q=free");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(response.headers.get("WWW-Authenticate")).toBeNull();
   });
 
-  it("sends authenticated visits to the old homepage to the restored dashboard route", async () => {
-    const res = await callMiddleware("/");
-    expect(res.status).toBe(307);
-    expect(res.headers.get("Location")).toBe("https://freeai.today/dashboard");
-  });
-
-  it("protects public APIs while returning the construction page for public pages", async () => {
-    const page = await callMiddleware("/dashboard", { authHeader: null });
-    expect(page.status).toBe(200);
-    expect(await page.text()).toContain("under construction");
-    expect(page.headers.get("Cache-Control")).toBe("no-store");
-    expect(page.headers.get("Cache-Control")).not.toMatch(/public/i);
-
-    const api = await callMiddleware("/api/health", { authHeader: null });
-    expect(api.status).toBe(401);
-    expect(api.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
-    expect(api.headers.get("Cache-Control") ?? "").not.toMatch(/public/i);
-
-    const health = await callMiddleware("/api/health", { authHeader: null });
-    expect(health.status).toBe(401);
-    expect(health.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
-    expect(health.headers.get("Cache-Control") ?? "").not.toMatch(/public/i);
-  });
-
-  it("allows unauthenticated GETs only for the six approved public API paths", async () => {
+  it("forwards approved public GET API requests without a preview challenge", async () => {
     for (const path of PUBLIC_PATHS) {
       const response = await callMiddleware(path, { authHeader: null });
       expect(response.status, path).toBe(200);
@@ -184,7 +135,7 @@ describe("middleware", () => {
     }
   });
 
-  it("keeps other API paths and non-GET methods behind the preview gate", async () => {
+  it("passes non-admin API paths and methods without preview authentication", async () => {
     const requests = [
       { path: "/api/health" },
       { path: "/api/models/abc123/extra" },
@@ -195,26 +146,17 @@ describe("middleware", () => {
 
     for (const { path, method } of requests) {
       const response = await callMiddleware(path, { authHeader: null, method });
-      expect(response.status, `${method ?? "GET"} ${path}`).toBe(401);
-      expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
+      expect(response.status, `${method ?? "GET"} ${path}`).toBe(200);
+      expect(response.headers.get("x-middleware-next")).toBe("1");
+      expect(response.headers.get("WWW-Authenticate")).toBeNull();
     }
   });
 
-  it("allows valid preview credentials on app pages without applying API rate limits", async () => {
+  it("does not require preview credentials on app pages", async () => {
     for (let i = 0; i < 80; i++) {
-      const res = await callMiddleware("/dashboard", { ip: "203.0.113.7" });
+      const res = await callMiddleware("/dashboard", { ip: "203.0.113.7", authHeader: null });
       expect(res.status).toBe(200);
     }
-  });
-
-  it("always challenges at the unlock endpoint, regardless of fetch metadata", async () => {
-    const invalidAuth = `Basic ${Buffer.from("preview:wrong-passcode").toString("base64")}`;
-    const res = await callMiddleware("/?preview=unlock&returnTo=%2Fdashboard", {
-      authHeader: invalidAuth,
-      extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-    });
-    expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Preview Unlock"');
   });
 
   it("returns 429 with JSON body and Retry-After once the limit is exceeded", async () => {
@@ -293,27 +235,31 @@ describe("middleware", () => {
     }
   });
 
-  it("shows the construction page at /admin until the existing admin login is used", async () => {
+  it("requires admin authentication at /admin and nested admin pages", async () => {
     const res = await callMiddleware("/admin/secret", { ip: "203.0.113.7" });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("WWW-Authenticate")).toBeNull();
-    expect(await res.text()).toContain("under construction");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("asks for admin credentials after a successful preview unlock", async () => {
+  it("asks for admin credentials directly without a preview unlock", async () => {
     const res = await callMiddleware("/admin", {
       ip: "203.0.113.7",
-      authHeader: `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`,
       extraHeaders: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
     });
     expect(res.status).toBe(401);
     expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
   });
 
-  it("suppresses admin challenge for fetch-style requests after preview unlock", async () => {
+  it("does not accept the archived preview passcode as admin credentials", async () => {
+    const previewAuth = `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`;
+    const res = await callMiddleware("/admin", { ip: "203.0.113.7", authHeader: previewAuth });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="FreeAI.today Admin"');
+  });
+
+  it("suppresses the admin challenge for fetch-style requests", async () => {
     const res = await callMiddleware("/admin", {
       ip: "203.0.113.7",
-      authHeader: `Basic ${Buffer.from("preview:test-preview-passcode").toString("base64")}`,
       extraHeaders: { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "rsc": "1" },
     });
     expect(res.status).toBe(401);

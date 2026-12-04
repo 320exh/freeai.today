@@ -1,7 +1,7 @@
-# Re-enable the private construction/preview mode
+# Archived private construction/preview mode
 
-This guide is for **freeai.today only**. It preserves how to bring back the current
-construction screen and passcode gate if they are removed when the public site opens.
+This guide is for **freeai.today only**. The construction screen and passcode gate are
+currently inactive; this page records how to reactivate the preserved preview experience.
 
 ## Reusable source
 
@@ -12,34 +12,33 @@ Keep [`src/lib/private-preview-mode.ts`](src/lib/private-preview-mode.ts). It co
 - The safe return-path helper that prevents external redirects.
 
 The shared Basic Auth header parser is in [`src/lib/basic-auth.ts`](src/lib/basic-auth.ts).
-While the gate is active, [`src/middleware.ts`](src/middleware.ts) wires these helpers
-into request handling. The module is intentionally kept separate so the screen and passcode
-logic can remain after the route gate is removed.
+These helpers are not wired into active request handling. The module stays separate so it can
+be reused without copying the screen markup or passcode implementation.
 
-`src/app/page.tsx` is a separate app-level construction placeholder. Replace that route with
-the real homepage when opening the site; keep `src/lib/private-preview-mode.ts` if you want
-the private construction gate available for a future launch.
+`src/app/page.tsx` now redirects `/` to the public `/dashboard`.
 
-## Current behavior to restore
+## Reactivation outline
 
-1. Set `PREVIEW_PASSCODE` in the server's private `.env.local`; never put the passcode or
-   another secret in this repository. Production should remain closed if the passcode is
-   missing.
-2. Gate non-admin site pages before they reach the app, returning
-   `constructionPage(returnTo)` for visitors without valid preview credentials.
-3. Keep the screen's **Preview the site** form pointed at `/?preview=unlock&returnTo=...`.
+1. Get explicit owner approval before making the public site private again. Setting
+   `PREVIEW_PASSCODE` alone has **no effect** while this mode is inactive.
+2. Set `PREVIEW_PASSCODE` in the server's private `.env.local`; never put its value in this
+   repository. When reactivating, fail closed in production if the value is missing.
+3. Wire the gate into the current Next.js request entry point (`src/proxy.ts` in Next.js 16).
+   Return `constructionPage(returnTo)` for unauthenticated non-admin page requests, and keep
+   admin page/API protection ahead of the preview gate.
+4. Keep the screen's **Preview the site** form pointed at `/?preview=unlock&returnTo=...`.
    The unlock request challenges with HTTP Basic Auth realm `FreeAI.today Preview Unlock`;
    credentials use username `preview` and the configured passcode. On success, validate
    `returnTo` with `safePreviewReturnTo`; `/` returns to `/dashboard`.
-4. Preserve the separate admin credentials and admin/API protection. Keep the six approved
-   read-only public GET APIs and their rate limits consistent with
-   [`SECURITY.md`](SECURITY.md).
-5. Keep the construction response `no-store` and `noindex, nofollow`. Run the middleware and
-   security tests, typecheck, and production build before deploying.
+5. Keep the six approved read-only public GET APIs available and rate-limited. Gate other
+   non-admin API paths and methods as described in [`SECURITY.md`](SECURITY.md).
+6. Keep the construction response `no-store` and `noindex, nofollow`. Update the middleware/
+   proxy, security-boundary, E2E, and deployment smoke tests; run typecheck and a production
+   build before deploying.
 
-The current gate fails closed in production when no passcode is configured. In local
-development, it is inactive when no passcode is set. Do not make production access public
-by simply deleting the environment variable.
+The archived flow's intended behavior is to fail closed in production when no passcode is
+configured and to remain inactive in local development when no passcode is set. Do not rely
+on setting or deleting the environment variable as a substitute for reviewing the route gate.
 
 ## Next.js version note
 

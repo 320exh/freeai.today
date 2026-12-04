@@ -12,10 +12,9 @@ contract tests can parse it without adding a validator dependency.
 
 ## Access and authentication
 
-The six read-only GET routes below do not require admin credentials after preview access is
-granted. In production, the preview gate remains active, so non-admin `/api/*` requests require
-preview authentication until unlocked. Admin-only routes and server actions use separate
-admin credentials. See [SECURITY.md](SECURITY.md) for the canonical access model.
+The six read-only GET routes below are public and do not require credentials. There is no
+site-wide preview gate. Admin-only routes and server actions use separate admin credentials.
+See [SECURITY.md](SECURITY.md) for the canonical access model.
 
 ## GET /api/models/free
 

@@ -72,12 +72,9 @@ async function httpStatus(url: string, headers?: Record<string, string>): Promis
   return res.status;
 }
 
-async function isExpectedUnauthenticatedAdminResponse(res: Response): Promise<boolean> {
+function isExpectedUnauthenticatedAdminResponse(res: Response): boolean {
   const challenge = res.headers.get("www-authenticate") ?? "";
-  if (res.status === 401 && challenge.includes("FreeAI.today Admin")) return true;
-  if (res.status !== 200) return false;
-  if (!(res.headers.get("x-robots-tag") ?? "").toLowerCase().includes("noindex")) return false;
-  return (await res.text()).includes("Under construction");
+  return res.status === 401 && challenge.includes("FreeAI.today Admin");
 }
 
 function escapeRegex(s: string): string {
@@ -167,7 +164,7 @@ async function collectorHealthCheck() {
 }
 
 async function httpChecks(baseUrl: string) {
-  const publicPaths = ["/", "/api/models/free", "/models", "/api/providers"];
+  const publicPaths = ["/dashboard", "/api/models/free", "/models", "/api/providers"];
   for (const p of publicPaths) {
     try {
       const s = await httpStatus(baseUrl + p);
@@ -178,9 +175,25 @@ async function httpChecks(baseUrl: string) {
   }
 
   try {
+    const root = await fetch(baseUrl + "/", { redirect: "manual" });
+    const destination = root.headers.get("location");
+    if (
+      root.status === 307 &&
+      destination &&
+      new URL(destination, baseUrl).pathname === "/dashboard"
+    ) {
+      pass("root redirect", "307 /dashboard");
+    } else {
+      fail("root redirect", `status ${root.status}; expected 307 to /dashboard`);
+    }
+  } catch (e) {
+    fail("root redirect", `unreachable: ${(e as Error).message}`);
+  }
+
+  try {
     const res = await fetch(baseUrl + "/api/health", { redirect: "manual" });
     if (res.status === 401) {
-      skip("health", "preview gate requires credentials; health endpoint not checked");
+      fail("health", "received 401; public health route should not require preview credentials");
     } else if (!res.ok) {
       fail("health", `status ${res.status}`);
     } else {
@@ -213,10 +226,10 @@ async function httpChecks(baseUrl: string) {
 
   try {
     const res = await fetch(baseUrl + "/admin", { redirect: "manual" });
-    if (await isExpectedUnauthenticatedAdminResponse(res)) {
+    if (isExpectedUnauthenticatedAdminResponse(res)) {
       pass("admin unauthenticated", `status ${res.status}; admin UI withheld`);
     } else {
-      fail("admin unauthenticated", `status ${res.status}; expected an admin challenge or no-index construction page`);
+      fail("admin unauthenticated", `status ${res.status}; expected a Basic Auth challenge for the admin UI`);
     }
   } catch (e) {
     fail("admin unauthenticated", `unreachable: ${(e as Error).message}`);
@@ -233,7 +246,7 @@ async function httpChecks(baseUrl: string) {
       redirect: "manual",
     });
     goodStatus === 200 ? pass("admin valid-creds", `200`) : fail("admin valid-creds", `got ${goodStatus}`);
-    if (await isExpectedUnauthenticatedAdminResponse(badResponse)) {
+    if (isExpectedUnauthenticatedAdminResponse(badResponse)) {
       pass("admin bad-creds", `status ${badResponse.status}; admin UI withheld`);
     } else {
       fail("admin bad-creds", `status ${badResponse.status}; admin UI was not withheld`);

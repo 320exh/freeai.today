@@ -35,7 +35,7 @@ The SQLite file and seed data are created automatically on the **first request**
 ## 3. Environment variables
 
 Create `.env.local` in the project root (it is gitignored).
-See [SECURITY.md](SECURITY.md) for the canonical preview-gate and protected-route model.
+See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-route model.
 
 **REQUIRED**
 - `ADMIN_PASSWORD_HASH` — scrypt hash for the admin user. Generator is in `.env.example`.
@@ -43,13 +43,9 @@ See [SECURITY.md](SECURITY.md) for the canonical preview-gate and protected-rout
 
 **OPTIONAL**
 - `ADMIN_USERNAME` — default `admin`.
-- `PREVIEW_PASSCODE` — **temporary private-preview setting**. While set, non-admin page paths
-  show the same construction page with a preview button. The button opens HTTP Basic Auth
-  (`preview` / this passcode), then returns to the requested page; the root returns to `/dashboard`.
-  Non-admin `/api/*` routes also require preview access. Admin routes use their separate admin
-  credentials and do not require the preview passcode. Set it in production `.env.local`; do not
-  remove or change the gate without explicit owner approval. In production, a missing passcode
-  fails closed rather than exposing the preview.
+- `PREVIEW_PASSCODE` — retained only for the archived private-preview mode. Current request
+  handling ignores it; setting it does not restrict the public site. See
+  [`PRIVATE_PREVIEW_MODE.md`](PRIVATE_PREVIEW_MODE.md) for the approved reactivation procedure.
 - `SITE_URL` — public base URL for `sitemap.xml` / `robots.txt` (default
   `https://example.com`). In production this is set to `https://freeai.today`.
   The canonical hostname is the apex `freeai.today`; both `www.freeai.today` and
@@ -247,7 +243,7 @@ SMOKE_ADMIN_PASSWORD='<admin password>' npm run smoke:deploy -- --base-url https
 
 It reports PASS/FAIL/SKIP for: required/optional env config, public endpoint availability,
 database health and collector freshness, `/admin` withholding its admin UI without valid
-credentials (the no-index construction screen while the preview page is locked), admin auth
+credentials (an admin Basic Auth challenge), admin auth
 with valid/invalid credentials (when `SMOKE_ADMIN_PASSWORD` is set), the `collect:all`
 exit-code contract (`--collector`), systemd unit/timer structure and activity (`--unit freeai`),
 and DB persistence across a web restart (`--restart`). Non-destructive by default.
@@ -258,7 +254,8 @@ This section records the **known-good production state** as the canonical refere
 as the baseline; do not change it as part of documentation/config work.
 
 - **Host**: Oracle Cloud Ubuntu VM (Always Free, $0). Project path `/opt/freeai`.
-- **Canonical URL**: `https://freeai.today/` (HTTP 200).
+- **Canonical URL**: `https://freeai.today/` (`/` redirects to `/dashboard`; the dashboard
+  page returns HTTP 200).
   - `https://www.freeai.today/` → 301 → `https://freeai.today/`
   - `https://freemodelwatch.freeai.today/` → 301 → `https://freeai.today/`
   - HTTP on all three hostnames → HTTPS redirect.
@@ -388,9 +385,9 @@ documentation/config work.
    across `/admin`, `/admin/*`, `/api/admin/*`, and `/api/verification-queue`; subsequent attempts
    receive 429 with `Retry-After`. Missing credentials on protected API routes are counted too.
    Structured failure logs include IP, path, and timestamp, never submitted credentials. Valid
-   admin authentication does not consume the budget. The temporary preview gate and its
-   `Sec-Fetch-Mode` challenge suppression remain unchanged. This limiter is process-local, like
-   the public API limiter; no deployment or production configuration was changed here.
+   admin authentication does not consume the budget. Admin fetch requests still suppress the
+   browser Basic Auth challenge; the former preview-gate flow is now archived and inactive.
+   This limiter is process-local, like the public API limiter.
 6. **Caddy access logging (from the 2026-08-22 audit).** Caddy currently keeps no access logs
    (`/var/log/caddy` is empty; no `log` directive in the Caddyfile). The application now emits
    structured, request-ID-correlated records for API handlers and API responses it rejects;
@@ -504,13 +501,14 @@ Documentation-only or CI-infrastructure commits (e.g. `DEPLOY.md`, `.github/`) d
 ### 12.4 Post-deploy smoke test
 
 `scripts/deploy-smoke.ts` (run via `npm run smoke:deploy`) is a safe, read-only
-verification of a deployed instance. It checks env config, public-endpoint HTTP
-status (`/`, `/api/models/free`, `/models`, `/api/providers`), `/api/health`,
+verification of a deployed instance. It checks env config, the root redirect to
+`/dashboard`, public-endpoint HTTP status (`/dashboard`, `/api/models/free`, `/models`,
+`/api/providers`), `/api/health`,
 that unauthenticated `/admin` does not return the admin UI, DB readability, **live-provider coverage** (`/api/models/free`
 must include `openrouter`, `google`, and `groq`), and systemd unit/timer
 structure. It also checks registered collector freshness and recent failures with
-the same read-only logic as `npm run collect:health`. The health-endpoint check is
-skipped when the preview gate returns 401. It never prints secrets and is
+the same read-only logic as `npm run collect:health`. The public health-endpoint
+check must succeed without preview credentials. It never prints secrets and is
 non-destructive by default.
 
 Run it from the server (local-origin, behind Caddy) with the app's env loaded:

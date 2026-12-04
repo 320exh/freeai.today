@@ -43,7 +43,7 @@ export default function ApiDocsPage() {
       <PageHeader
         eyebrow="Developers"
         title="Public API"
-        lede="Read-only public JSON endpoints. The production preview gate remains active; after preview access, these routes require no admin credentials and are rate-limited in production. Admin-only routes are not listed here."
+        lede="Read-only public JSON endpoints. These routes require no credentials and are rate-limited in production. Admin-only routes are not listed here."
       />
 
       <p className="text-[13px] text-[var(--fg-dim)]">

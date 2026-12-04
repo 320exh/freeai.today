@@ -66,7 +66,7 @@ count + alert.
 
 ## Security model
 
-The canonical description of the preview gate, admin-protected surfaces, and credential
+The canonical description of the public access model, admin-protected surfaces, and credential
 handling is in [SECURITY.md](SECURITY.md). Successful manual verification and data-change
 actions record the authenticated username in `verified_by`; collector runs retain their
 collector provenance.

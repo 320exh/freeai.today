@@ -1,9 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { LOCAL_PREVIEW_AUTHORIZATION } from "./test-credentials";
 
 const BASE_URL = "http://127.0.0.1:3000";
 const PUBLIC_PAGES = [
+  "/",
   "/dashboard",
   "/free",
   "/models",
@@ -47,55 +47,33 @@ test("all public pages render without uncaught browser errors", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("the preview gate shows construction, challenges unlock, and accepts local credentials", async ({ browser }) => {
-  const lockedContext = await browser.newContext({
-    extraHTTPHeaders: { authorization: "" },
-  });
-  const lockedPage = await lockedContext.newPage();
-  await lockedPage.goto(absoluteUrl("/dashboard"));
-  await expect(lockedPage.getByText("This site is under construction.")).toBeVisible();
-  await expect(lockedPage.getByRole("button", { name: "Preview the site" })).toBeVisible();
+test("the root redirects to the public dashboard without preview credentials", async ({ browser }) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const response = await page.goto(absoluteUrl("/"));
 
-  const unlockResponse = await lockedContext.request.get(
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(
+    page.getByRole("heading", { name: /Which AI models can you use/ }),
+  ).toBeVisible();
+
+  const formerUnlock = await context.request.get(
     absoluteUrl("/?preview=unlock&returnTo=%2Fdashboard"),
     { maxRedirects: 0 },
   );
-  expect(unlockResponse.status()).toBe(401);
-  expect(unlockResponse.headers()["www-authenticate"]).toContain("FreeAI.today Preview Unlock");
-
-  for (const colorScheme of ["light", "dark"] as const) {
-    await lockedPage.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-    const constructionAxe = await new AxeBuilder({ page: lockedPage })
-      .withTags(AXE_TAGS)
-      .analyze();
-    expect(
-      constructionAxe.violations.filter(
-        (violation) => violation.impact === "serious" || violation.impact === "critical",
-      ),
-      `construction gate (${colorScheme}) has serious or critical accessibility violations`,
-    ).toEqual([]);
-  }
-
-  await lockedContext.close();
-
-  const unlockedContext = await browser.newContext({
-    extraHTTPHeaders: { authorization: LOCAL_PREVIEW_AUTHORIZATION },
-  });
-  const unlockedPage = await unlockedContext.newPage();
-  await unlockedPage.goto(absoluteUrl("/?preview=unlock&returnTo=%2Fdashboard"));
-  await expect(unlockedPage).toHaveURL(/\/dashboard$/);
-  await expect(
-    unlockedPage.getByRole("heading", { name: /Which AI models can you use/ }),
-  ).toBeVisible();
-  await unlockedContext.close();
+  expect(formerUnlock.status()).toBe(307);
+  expect(formerUnlock.headers()["www-authenticate"]).toBeUndefined();
+  await context.close();
 });
 
-test("approved public GET APIs are cacheable without preview credentials", async ({ browser }) => {
-  const context = await browser.newContext({
-    extraHTTPHeaders: { authorization: "" },
-  });
+test("public APIs are accessible without preview credentials", async ({ browser }) => {
+  const context = await browser.newContext();
 
   try {
+    const health = await context.request.get(absoluteUrl("/api/health"));
+    expect(health.status()).toBe(200);
+
     for (const path of PUBLIC_API_PATHS) {
       const response = await context.request.get(absoluteUrl(path));
       expect(response.status(), path).toBe(200);

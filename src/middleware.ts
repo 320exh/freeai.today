@@ -1,23 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
-import {
-  verifyBasicAuth,
-  unauthorizedResponse,
-} from "@/lib/auth";
+import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
 import { RateLimiter, RATE_LIMIT_OPTIONS, extractClientIp, type RateLimitResult } from "@/lib/rate-limit";
 import { createRequestId, logServerEvent, REQUEST_ID_HEADER } from "@/lib/server-logger";
-import {
-  constructionPage,
-  isPreviewPasscodeConfigured,
-  safePreviewReturnTo,
-  verifyPreviewBasicAuth,
-} from "@/lib/private-preview-mode";
 
 export const runtime = "nodejs";
 
-// TEMPORARY PRIVATE PREVIEW: remove the whole-site gate below and restore
-// route-specific matchers when the site is ready to be public again. Keep the
-// reusable screen/passcode helpers in src/lib/private-preview-mode.ts; see
-// PRIVATE_PREVIEW_MODE.md before removing this wiring.
+// Keep the matcher broad so admin authentication, API rate limits, and request
+// correlation apply consistently. The private-preview screen/gate is archived
+// in src/lib/private-preview-mode.ts and is not wired into public requests.
 export const config = {
   matcher: ["/:path*"],
 };
@@ -44,7 +34,7 @@ function beginAdminAuthAttempt(
   startedAt: number,
 ): AdminAuthAttempt | null {
   const authHeader = request.headers.get("authorization");
-  if (!authHeader?.startsWith("Basic ") || verifyPreviewBasicAuth(authHeader)) return null;
+  if (!authHeader?.startsWith("Basic ")) return null;
 
   return checkAdminAuthLimit(request, requestId, startedAt);
 }
@@ -145,10 +135,6 @@ function isRateLimitedPublicApi(pathname: string): boolean {
     /^\/api\/harnesses\/[^/]+\/free-models$/.test(pathname);
 }
 
-function isApprovedPublicGetApi(request: NextRequest): boolean {
-  return request.method === "GET" && isRateLimitedPublicApi(request.nextUrl.pathname);
-}
-
 function isApiPath(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
@@ -186,15 +172,8 @@ export async function middleware(request: NextRequest) {
   const startedAt = performance.now();
   const { pathname } = request.nextUrl;
   const authHeader = request.headers.get("authorization");
-  const isApprovedPublicGet = isApprovedPublicGetApi(request);
-  const passcodeConfigured = isPreviewPasscodeConfigured();
-  const previewAuthenticated = passcodeConfigured && verifyPreviewBasicAuth(authHeader);
-  const requestedPath = `${pathname}${request.nextUrl.search}`;
-  const returnTo = pathname === "/" ? "/dashboard" : requestedPath;
 
-  // Admin pages remain private even on the public construction screen. Preview
-  // credentials first unlock the site; the existing admin credentials still
-  // protect admin tools separately.
+  // Admin pages remain private when the public site is open.
   if (isAdminPage(pathname)) {
     const attempt = beginAdminAuthAttempt(request, requestId, startedAt);
     if (attempt?.blockedResponse) {
@@ -215,18 +194,14 @@ export async function middleware(request: NextRequest) {
       }
     }
 
-    if (previewAuthenticated) {
-      // Ask for admin credentials only after the preview passcode was accepted.
-      const secFetchMode = request.headers.get("sec-fetch-mode");
-      const isNavigation = !secFetchMode || secFetchMode === "navigate";
-      return finishMiddlewareResponse(
-        unauthorizedResponse(!isNavigation, "FreeAI.today Admin"),
-        request,
-        requestId,
-        startedAt,
-      );
-    }
-    return finishMiddlewareResponse(constructionPage(returnTo), request, requestId, startedAt);
+    const secFetchMode = request.headers.get("sec-fetch-mode");
+    const isNavigation = !secFetchMode || secFetchMode === "navigate";
+    return finishMiddlewareResponse(
+      unauthorizedResponse(!isNavigation, "FreeAI.today Admin"),
+      request,
+      requestId,
+      startedAt,
+    );
   }
 
   // These APIs keep their existing route-level admin authentication.
@@ -247,70 +222,11 @@ export async function middleware(request: NextRequest) {
     return continueWithRequestId(request, requestId);
   }
 
-  const isUnlockRequest = pathname === "/" && request.nextUrl.searchParams.get("preview") === "unlock";
-  if (isUnlockRequest) {
-    if (!passcodeConfigured && process.env.NODE_ENV === "production") {
-      return finishMiddlewareResponse(
-        new NextResponse("Private preview access is not configured.", {
-          status: 503,
-          headers: { "Cache-Control": "no-store" },
-        }),
-        request,
-        requestId,
-        startedAt,
-      );
-    }
-    if (!previewAuthenticated) {
-      // This URL is only submitted by the construction-page form. Always emit
-      // the challenge so browser fetch metadata cannot suppress the password prompt.
-      return finishMiddlewareResponse(
-        unauthorizedResponse(false, "FreeAI.today Preview Unlock"),
-        request,
-        requestId,
-        startedAt,
-      );
-    }
-
-    const destination = safePreviewReturnTo(request.nextUrl.searchParams.get("returnTo"), request.nextUrl.origin);
-    return finishMiddlewareResponse(
-      NextResponse.redirect(new URL(destination, request.url)),
-      request,
-      requestId,
-      startedAt,
-    );
-  }
-
-  // The approved public GET APIs skip only the preview challenge; they still
-  // pass through the public API rate limiter below.
-  if (previewAuthenticated) {
-    // The original homepage was the dashboard; restore that experience after
-    // the owner authenticates while leaving the public root on construction.
-    if (pathname === "/") {
-      return finishMiddlewareResponse(
-        NextResponse.redirect(new URL("/dashboard", request.url)),
-        request,
-        requestId,
-        startedAt,
-      );
-    }
-  } else if ((passcodeConfigured || process.env.NODE_ENV === "production") && !isApprovedPublicGet) {
-    if (isApiPath(pathname)) {
-      return finishMiddlewareResponse(
-        unauthorizedResponse(false, "FreeAI.today Preview Unlock"),
-        request,
-        requestId,
-        startedAt,
-      );
-    }
-    return finishMiddlewareResponse(constructionPage(returnTo), request, requestId, startedAt);
-  }
-
-  // Preserve the existing public API rate limiting once the preview is open.
+  // Public API rate limiting (the six verified GET endpoints).
   if (!isRateLimitedPublicApi(pathname)) {
     return continueWithRequestId(request, requestId);
   }
 
-  // Public API rate limiting (the six verified GET endpoints).
   const ip = extractClientIp(request.headers);
   if (ip) {
     const result = limiter.limit(ip);

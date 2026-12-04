@@ -41,13 +41,15 @@ describe("security documentation", () => {
 
     const apiPage = readRepoFile("src/app/(app)/api-docs/page.tsx");
     expect(apiPage).not.toMatch(/\bno auth required\b/i);
-    expect(apiPage).toMatch(/production preview gate remains active/i);
+    expect(apiPage).not.toMatch(/preview gate remains active/i);
+    expect(apiPage).toMatch(/require no credentials/i);
   });
 
   it("lists the current protected routes and collector provenance in SECURITY.md", () => {
     const security = readRepoFile("SECURITY.md");
+    expect(security).toMatch(/private construction screen and passcode gate are \*\*not active\*\*/i);
+    expect(security).toMatch(/setting `PREVIEW_PASSCODE` does not change public access/i);
     for (const surface of [
-      "`PREVIEW_PASSCODE`",
       "`ADMIN_USERNAME`",
       "`ADMIN_PASSWORD_HASH`",
       "`/admin`",
@@ -71,5 +73,7 @@ describe("security documentation", () => {
     expect(guide).toContain("src/lib/private-preview-mode.ts");
     expect(guide).toContain("PREVIEW_PASSCODE");
     expect(guide).toContain("safePreviewReturnTo");
+    expect(guide).toContain("src/proxy.ts");
+    expect(guide).toMatch(/setting\s+`PREVIEW_PASSCODE` alone has \*\*no effect\*\*/i);
   });
 });

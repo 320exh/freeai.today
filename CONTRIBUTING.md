@@ -56,9 +56,9 @@ Backfill defaults in `createConnection()` if needed.
 
 ## Security
 
-See [SECURITY.md](SECURITY.md) for the canonical preview-gate behavior, protected routes,
-credential requirements, and rate limits. Do not remove or change the active preview gate
-without explicit owner approval.
+See [SECURITY.md](SECURITY.md) for the current protected routes, credential requirements,
+and rate limits. The optional construction/preview mode is archived rather than active; see
+[`PRIVATE_PREVIEW_MODE.md`](PRIVATE_PREVIEW_MODE.md) before reactivating it.
 
 ## Tests
 
