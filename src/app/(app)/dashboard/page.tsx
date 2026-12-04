@@ -1,6 +1,12 @@
 import Link from "next/link";
 import { getDashboardStats, getModelViews, rankModels, getModel } from "@/lib/queries";
-import { getExpiringFreeRoutes, getNewlyFree, getRecentlyRemoved } from "@/lib/intelligence";
+import {
+  CHANGE_CATEGORY_META,
+  getCategorizedChanges,
+  getExpiringFreeRoutes,
+  getNewlyFree,
+  getRecentlyRemoved,
+} from "@/lib/intelligence";
 import { ModelList } from "@/components/ModelCard";
 import { EmptyState, Figure, FigureStrip, SectionHead, StatusIcon, type Tone } from "@/components/ui";
 import { daysAgo } from "@/lib/format";
@@ -72,6 +78,11 @@ export default function DashboardPage() {
   const newlyFree = getNewlyFree(30);
   const recentlyRemoved = getRecentlyRemoved(30);
   const expiring = getExpiringFreeRoutes(DEFAULT_EXPIRING_DAYS);
+  const recentChanges = getCategorizedChanges(
+    [...stats.newlyFree, ...stats.recentlyRemoved]
+      .sort((a, b) => b.detectedAt.localeCompare(a.detectedAt) || b.id.localeCompare(a.id))
+      .slice(0, 8),
+  );
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 
   return (
@@ -184,22 +195,38 @@ export default function DashboardPage() {
 
         <div className="flex flex-col gap-3 min-w-0">
           <SectionHead title="Recent changes" href="/changes" linkLabel="History" />
-          {stats.newlyFree.length + stats.recentlyRemoved.length === 0 ? (
+          {recentChanges.length === 0 ? (
             <EmptyState>No recent changes recorded.</EmptyState>
           ) : (
             <ul className="ruled">
-              {[...stats.newlyFree, ...stats.recentlyRemoved].slice(0, 8).map((c) => (
-                <li key={c.id}>
-                  <Link href="/changes" className="row-link block py-2.5 px-1">
-                    <span className="flex items-center gap-2 text-[13px]">
-                      <StatusIcon status={c.fieldChanged === "removed" || /unavailable/i.test(c.newValue ?? "") ? "unavailable" : "available"} />
-                      <span className="mono text-[12px]">{c.fieldChanged}</span>
-                      <span className="num text-[11px] text-[var(--fg-mute)] ml-auto">{daysAgo(c.detectedAt)}</span>
-                    </span>
-                    {c.notes && <span className="text-[12.5px] text-[var(--fg-dim)] mt-0.5 line-clamp-2 pl-[17px]">{c.notes}</span>}
-                  </Link>
-                </li>
-              ))}
+              {recentChanges.map((change) => {
+                const isRemoval = change.category === "removed" || change.category === "became_paid";
+                const from = change.oldValue ?? (isRemoval ? "Free access" : "No prior free route");
+                const to = change.newValue ?? (isRemoval ? "No longer available" : "New free route");
+
+                return (
+                  <li key={change.id}>
+                    <Link href="/changes" className="row-link block py-2.5 px-1">
+                      <span className="flex items-center gap-2 text-[13px]">
+                        <StatusIcon status={isRemoval ? "unavailable" : "available"} />
+                        <span className="mono text-[12px]">{CHANGE_CATEGORY_META[change.category].label}</span>
+                        <span className="min-w-0 truncate">{change.entityName}</span>
+                        <span className="num text-[11px] text-[var(--fg-mute)] ml-auto whitespace-nowrap">
+                          {daysAgo(change.detectedAt)}
+                        </span>
+                      </span>
+                      <span className="block text-[12px] text-[var(--fg-dim)] mt-0.5 pl-[17px] break-words">
+                        {change.providerName ? `via ${change.providerName} · ` : ""}{from} → {to}
+                      </span>
+                      {change.notes && (
+                        <span className="block text-[12px] text-[var(--fg-dim)] mt-0.5 line-clamp-2 pl-[17px]">
+                          {change.notes}
+                        </span>
+                      )}
+                    </Link>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
