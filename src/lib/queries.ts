@@ -663,8 +663,14 @@ export function classifyFreshness(a: Availability, thresholdDays = STALE_THRESHO
   if (a.expiresAt && new Date(a.expiresAt).getTime() < Date.now()) return "expired";
   if (a.verificationConfidence === "stale") return "stale";
   if (a.verificationConfidence === "verified") {
-    const ageDays = a.lastVerifiedAt ? (Date.now() - new Date(a.lastVerifiedAt).getTime()) / 86400000 : Infinity;
-    return ageDays > thresholdDays ? "stale" : "live_verified";
+    const now = Date.now();
+    const verifiedAt = a.lastVerifiedAt ? Date.parse(a.lastVerifiedAt) : Number.NaN;
+    if (!Number.isFinite(verifiedAt) || verifiedAt > now) return "stale";
+    const ageDays = (now - verifiedAt) / 86400000;
+    if (ageDays > thresholdDays) return "stale";
+    // A collector may have strong source evidence, but only an admin-verified
+    // production row qualifies for the distinct "Live · Verified" freshness tier.
+    return a.dataOrigin === "production" ? "live_verified" : "likely";
   }
   if (a.verificationConfidence === "likely") return "likely";
   return "unverified";
@@ -764,7 +770,7 @@ export function loadGraph(includeHistorical = false): Graph {
   const avail = includeHistorical ? allAvail : allAvail.filter((a) => a.isActive);
   const hc = db.prepare("SELECT * FROM model_harness_compatibility").all().map(rowToHc);
   const links = db.prepare(`
-    SELECT aus.availability_id, s.* FROM availability_sources aus
+    SELECT aus.availability_id AS linked_availability_id, s.* FROM availability_sources aus
     JOIN sources s ON s.id = aus.source_id
   `).all();
 
@@ -783,7 +789,7 @@ export function loadGraph(includeHistorical = false): Graph {
   const sourcesByAvail = new Map<string, Source[]>();
   for (const r of links) {
     const s = rowToSource(r);
-    const availabilityId = text(r.availability_id);
+    const availabilityId = text(r.linked_availability_id);
     if (!sourcesByAvail.has(availabilityId)) sourcesByAvail.set(availabilityId, []);
     sourcesByAvail.get(availabilityId)!.push(s);
   }

@@ -10,6 +10,8 @@ export type AccessType =
   | "community_unofficial"
   | "direct_api";
 
+// Current upstream availability claim. `available` means the provider/collector
+// currently lists a route as usable; collectors do not necessarily probe inference.
 export type AvailabilityStatus =
   | "available"
   | "limited"
@@ -27,6 +29,9 @@ export type ProviderCategory =
   | "local_platform"
   | "hosted_oss";
 
+// Evidence strength for the claim, independent of who recorded it. An automated
+// collector can corroborate a claim from authoritative sources; dataOrigin still
+// distinguishes that from admin/human verification.
 export type VerificationConfidence = "verified" | "likely" | "unverified" | "stale";
 
 // Tri-state for payment requirement (req 9 / 18). Critically: the ABSENCE of a

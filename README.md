@@ -33,16 +33,19 @@ verification workflow (`/admin`) or automated collectors (see `src/lib/collector
 `COLLECTORS.md`). Three live collectors exist: **OpenRouter** (`free_through_aggregator`, an
 aggregator), **Gemini / Google AI Studio** (`direct_api`), and **Groq** (`direct_api`, a direct
 provider API free tier). A live collector writes
-`data_origin = 'live_collector'` (auto, **not** human-verified) and
-`verification_confidence = 'likely'`. Only an explicit admin verification
-promotes a row to `data_origin = 'production'` / `verification_confidence = 'verified'` — the
-collector never does this on its own.
+`data_origin = 'live_collector'` (automated, not admin/human-verified). Collectors normally set
+`verification_confidence = 'likely'`; Groq can set confidence to `verified` when a live catalog
+entry is corroborated by its official Free Plan table. That source confidence does not promote the
+row to production or make it human-verified. Only an explicit admin verification sets
+`data_origin = 'production'`.
 
 Key concepts:
 
 - **Freshness tiers** (`live_verified`, `likely`, `unverified`, `seed_demo`, `stale`,
   `expired`, `unavailable`) are computed from `data_origin`, `verification_confidence`, and
-  `last_verified_at` — not stored redundantly.
+  `last_verified_at` — not stored redundantly. `live_verified` requires a recent, verified
+  production row; a recent collector row remains `likely`, even when its source confidence is
+  `verified`.
 - **Verification history** is append-only: every verification writes a `verification_history`
   row and a `change_history` row, so nobody can silently rewrite the past.
 - **Contradiction detection** (`detectContradictions`) flags quality problems: a provider

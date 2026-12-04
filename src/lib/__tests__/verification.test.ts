@@ -19,8 +19,42 @@ describe("verification + history", () => {
     const old = new Date();
     old.setDate(old.getDate() - 90);
     expect(classifyFreshness({
-      dataOrigin: "live", verificationConfidence: "verified",
+      dataOrigin: "live_collector", verificationConfidence: "verified",
       lastVerifiedAt: old.toISOString().slice(0, 10), expiresAt: null, status: "available",
+    } as never)).toBe("stale");
+  });
+
+  it("reserves live-verified freshness for recent admin-verified production rows", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const route = {
+      status: "available",
+      verificationConfidence: "verified",
+      lastVerifiedAt: today,
+      expiresAt: null,
+    };
+
+    expect(classifyFreshness({ ...route, dataOrigin: "production" } as never)).toBe("live_verified");
+    expect(classifyFreshness({ ...route, dataOrigin: "live_collector" } as never)).toBe("likely");
+    expect(classifyFreshness({
+      ...route,
+      dataOrigin: "production",
+      verificationConfidence: "likely",
+    } as never)).toBe("likely");
+  });
+
+  it("does not call verified rows fresh when their verification timestamp is missing, invalid, or in the future", () => {
+    const route = {
+      status: "available",
+      dataOrigin: "production",
+      verificationConfidence: "verified",
+      expiresAt: null,
+    };
+
+    expect(classifyFreshness({ ...route, lastVerifiedAt: null } as never)).toBe("stale");
+    expect(classifyFreshness({ ...route, lastVerifiedAt: "not-a-date" } as never)).toBe("stale");
+    expect(classifyFreshness({
+      ...route,
+      lastVerifiedAt: new Date(Date.now() + 60_000).toISOString(),
     } as never)).toBe("stale");
   });
 

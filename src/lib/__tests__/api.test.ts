@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { getAllModels, getModelView, getFreeModels } from "@/lib/queries";
 import { serializeModelView, serializeSource, serializeScoredModel } from "@/lib/api";
+import { getDb } from "@/lib/db";
 import type { ScoredModel } from "@/lib/queries";
 
 describe("API serialization", () => {
@@ -26,6 +27,34 @@ describe("API serialization", () => {
       const s = serializeSource(src);
       expect(s).toHaveProperty("reliability");
       expect(s).toHaveProperty("lastCheckedAt");
+    }
+  });
+
+  it("returns linked source evidence on its availability route", () => {
+    const db = getDb();
+    const model = getFreeModels()[0];
+    const initialView = getModelView(model.id)!;
+    const route = initialView.routes[0];
+    const sourceId = "api-source-link-regression";
+
+    db.prepare(
+      `INSERT INTO sources (id, url, title, source_type, provider_id, is_verified, reliability)
+       VALUES (?, ?, ?, ?, ?, 1, 'verified')`,
+    ).run(sourceId, "https://source-link-regression.example/evidence", "Regression evidence", "official_docs", route.provider.id);
+    db.prepare(
+      "INSERT INTO availability_sources (availability_id, source_id, role) VALUES (?, ?, 'evidence')",
+    ).run(route.availability.id, sourceId);
+
+    try {
+      const view = getModelView(model.id)!;
+      const linkedRoute = view.routes.find(({ availability }) => availability.id === route.availability.id)!;
+      const serializedRoute = serializeModelView(view).routes.find(({ availabilityId }) => availabilityId === route.availability.id)!;
+
+      expect(linkedRoute.sources.map(({ id }) => id)).toContain(sourceId);
+      expect(serializedRoute.sources.map(({ id }) => id)).toContain(sourceId);
+    } finally {
+      db.prepare("DELETE FROM availability_sources WHERE availability_id = ? AND source_id = ?").run(route.availability.id, sourceId);
+      db.prepare("DELETE FROM sources WHERE id = ?").run(sourceId);
     }
   });
 
