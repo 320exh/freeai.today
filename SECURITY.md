@@ -10,6 +10,10 @@ instead of maintaining separate protected-surface lists.
 whenever `PREVIEW_PASSCODE` is configured; do not remove or weaken it without explicit owner
 approval.
 
+If the site is later opened and this gate is removed, the reusable construction screen,
+passcode verifier, and safe return-path helper are kept in `src/lib/private-preview-mode.ts`.
+See [`PRIVATE_PREVIEW_MODE.md`](PRIVATE_PREVIEW_MODE.md) for reactivation steps.
+
 - When `PREVIEW_PASSCODE` is set, non-admin pages show the construction screen until preview
   access is granted with HTTP Basic Auth (`preview` / the passcode). The root returns to
   `/dashboard` after unlock.

@@ -62,4 +62,14 @@ describe("security documentation", () => {
       expect(security).toContain(surface);
     }
   });
+
+  it("keeps a reactivation guide for the private-preview screen and passcode gate", () => {
+    const security = readRepoFile("SECURITY.md");
+    const guide = readRepoFile("PRIVATE_PREVIEW_MODE.md");
+
+    expect(security).toContain("PRIVATE_PREVIEW_MODE.md");
+    expect(guide).toContain("src/lib/private-preview-mode.ts");
+    expect(guide).toContain("PREVIEW_PASSCODE");
+    expect(guide).toContain("safePreviewReturnTo");
+  });
 });

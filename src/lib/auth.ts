@@ -1,7 +1,11 @@
 import { scrypt, timingSafeEqual, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
+import { extractBasicAuth } from "./basic-auth";
 
 const scryptAsync = promisify(scrypt);
+
+export { extractBasicAuth } from "./basic-auth";
+export { verifyPreviewBasicAuth } from "./private-preview-mode";
 
 export const ADMIN_USERNAME = process.env.ADMIN_USERNAME ?? "admin";
 
@@ -27,18 +31,6 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return timingSafeEqual(testKey, derivedKeyBuf);
 }
 
-export function extractBasicAuth(authHeader: string | null): { username: string; password: string } | null {
-  if (!authHeader || !authHeader.startsWith("Basic ")) return null;
-  const base64 = authHeader.slice(6);
-  const decoded = Buffer.from(base64, "base64").toString("utf-8");
-  const colonIndex = decoded.indexOf(":");
-  if (colonIndex === -1) return null;
-  return {
-    username: decoded.slice(0, colonIndex),
-    password: decoded.slice(colonIndex + 1),
-  };
-}
-
 export async function verifyBasicAuth(authHeader: string | null): Promise<string | null> {
   const credentials = extractBasicAuth(authHeader);
   if (!credentials) return null;
@@ -46,20 +38,6 @@ export async function verifyBasicAuth(authHeader: string | null): Promise<string
   const hash = getPasswordHash();
   const valid = await verifyPassword(credentials.password, hash);
   return valid ? credentials.username : null;
-}
-
-/**
- * Temporary whole-site preview gate. The username is fixed so only the
- * passcode needs to be shared. Remove this helper with the preview gate.
- */
-export function verifyPreviewBasicAuth(authHeader: string | null): boolean {
-  const credentials = extractBasicAuth(authHeader);
-  const expectedPasscode = process.env.PREVIEW_PASSCODE;
-  if (!credentials || credentials.username !== "preview" || !expectedPasscode) return false;
-
-  const supplied = Buffer.from(credentials.password, "utf8");
-  const expected = Buffer.from(expectedPasscode, "utf8");
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
 export function requireAuthHeader(authHeader: string | null): string {
