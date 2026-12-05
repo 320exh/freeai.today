@@ -42,6 +42,14 @@ See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-rou
   It must be set in production for admin authentication to work.
 
 **OPTIONAL**
+- `FREEAI_AGENT_AUTH_ENABLED` — must be exactly `true` to authorize a broker bearer token; keep
+  it `false` until separately approved.
+- `FREEAI_AGENT_AUTH_MODE` — `broker-rs256` selects the local public-key verifier. Other modes
+  fail closed for broker bearer credentials in this release.
+- `FREEAI_AGENT_SIGNING_ISSUER`, `FREEAI_AGENT_SIGNING_AUDIENCE`,
+  `FREEAI_AGENT_SIGNING_SUBJECT`, `FREEAI_AGENT_SIGNING_PUBLIC_KEYS_JSON`, and
+  `FREEAI_AGENT_SIGNING_REVOKED_KIDS` — broker-RS256 public verification configuration. Never
+  put the signing private key or bearer tokens in this app's environment.
 - `ADMIN_USERNAME` — default `admin`.
 - `PREVIEW_PASSCODE` — retained only for the archived private-preview mode. Current request
   handling ignores it; setting it does not restrict the public site. See
@@ -58,6 +66,26 @@ See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-rou
 - `FREEAI_DB_PATH` — absolute path to the SQLite file (default `<cwd>/data/freeai.db`). Keep
   the default unless you redirect the whole `data/` volume; the scheduler lock file lives
   next to it.
+
+### 3.1 Staged broker-key configuration (disabled; not deployed)
+
+This is the exact public verification configuration for the locally staged key. It is a
+candidate for `/opt/freeai/.env.local` only after approval; it does not activate the broker key
+or grant agent access. The JWK is public material and contains no private key:
+
+```dotenv
+FREEAI_AGENT_AUTH_ENABLED=false
+FREEAI_AGENT_AUTH_MODE=broker-rs256
+FREEAI_AGENT_SIGNING_ISSUER=https://freeai.today/agent-broker
+FREEAI_AGENT_SIGNING_AUDIENCE=https://api.freeai.today
+FREEAI_AGENT_SIGNING_SUBJECT=opencode
+FREEAI_AGENT_SIGNING_PUBLIC_KEYS_JSON='{"opencode-640b0bfb49714ef48043a008424ea925":{"kty":"RSA","n":"p0bQguScRbD2aMCIA1plol2wADCDekmUnsYl_zYnfd8p17GM3N1ubKMgJyAx_tMxnfqEGGjcXIMNjg2S4LaDnyl9zNj32iAEyLbFDell33md4FX48lh2RUamr5CJV_ecwyzpiC-jCyg6GIrSwySx7Z8PW_nJUHDdpnNFa7uEp9wRetIk5fi4wPtYZXUQEiTEiwumotCklZvuF2CYYcYWqoWC8p4nt20FxHZr-WYR6fMh-tgSkYiNjOUAkraQiCUAEiPXoP14rcRWomt8Z6m22WomvbllCzPP5_669A3s69A7nZIUnfpLNvsCuTST1E2LEhx_Uoq3VwibDcnUURo5jQ","e":"AQAB","alg":"RS256","kid":"opencode-640b0bfb49714ef48043a008424ea925","use":"sig","key_ops":["verify"]}}'
+FREEAI_AGENT_SIGNING_REVOKED_KIDS=
+```
+
+The key ID is `opencode-640b0bfb49714ef48043a008424ea925`. Do not change the gate or activate
+the broker-side key in this release. The deploy smoke test checks that the running `freeai`
+process has `FREEAI_AGENT_AUTH_ENABLED=false`.
 
 The application enables SQLite WAL mode with a 5-second busy timeout on each connection.
 While the database is open, SQLite may create `-wal` and `-shm` files beside the main
@@ -470,7 +498,11 @@ The server's working tree tracks `origin/main`. Deploy a new commit with:
 cd /opt/freeai
 git fetch origin
 git reset --hard origin/main
+npm ci
 ```
+
+`npm ci` refreshes the locked production dependencies, including `jose` used by the broker
+verifier.
 
 `reset --hard` rewrites only tracked files. These **server-only** resources are left
 untouched (Git does not manage them):

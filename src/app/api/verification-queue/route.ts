@@ -2,14 +2,14 @@ import { NextResponse } from "next/server";
 import { apiErrorResponse } from "@/lib/api-error";
 import { withRequestLogging } from "@/lib/server-logger";
 import { getVerificationQueue, detectDataQualityIssues, type QueueSeverity } from "@/lib/queries";
-import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
+import { verifyAdminReadOnlyAuth, unauthorizedResponse } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 export const GET = withRequestLogging("/api/verification-queue", async (req: Request) => {
-  const username = await verifyBasicAuth(req.headers.get("authorization"));
-  if (!username) {
+  if (!(await verifyAdminReadOnlyAuth(req.headers.get("authorization")))) {
     return unauthorizedResponse();
   }
   try {
@@ -29,7 +29,7 @@ export const GET = withRequestLogging("/api/verification-queue", async (req: Req
       contradictions: issues,
       dataIssueCount: dataIssues.length,
       dataIssues,
-    });
+    }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return apiErrorResponse(req, err, "Failed to load verification queue");
   }

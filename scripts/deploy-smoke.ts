@@ -115,6 +115,27 @@ function envFileHasVar(file: string, name: string): boolean {
   return re.test(content);
 }
 
+// Read only this value from the running service process; never print it.
+function serviceProcessEnvValue(unit: string, name: string): string | null {
+  const pidResult = spawnSync(
+    "systemctl",
+    ["show", unit, "--property=MainPID", "--value"],
+    { encoding: "utf-8" },
+  );
+  if (pidResult.status !== 0) return null;
+  const pid = Number(pidResult.stdout.trim());
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+
+  try {
+    const entries = readFileSync(`/proc/${pid}/environ`).toString("utf-8").split("\0");
+    const prefix = `${name}=`;
+    const entry = entries.find((value) => value.startsWith(prefix));
+    return entry === undefined ? null : entry.slice(prefix.length);
+  } catch {
+    return null;
+  }
+}
+
 function envCheck(unit: string) {
   const required = ["ADMIN_PASSWORD_HASH"];
   const optional = [
@@ -154,6 +175,15 @@ function envCheck(unit: string) {
   for (const k of optional) {
     const where = configured(k);
     pass(`env:${k}`, where ? `present (${where})` : "unset (optional)");
+  }
+
+  const agentAuthEnabled = serviceProcessEnvValue(unit, "FREEAI_AGENT_AUTH_ENABLED");
+  if (agentAuthEnabled === "false") {
+    pass("agent-auth-gate", "disabled in the running service process");
+  } else if (agentAuthEnabled === null) {
+    fail("agent-auth-gate", "could not verify the running service process value");
+  } else {
+    fail("agent-auth-gate", "must be exactly false in the running service process");
   }
 }
 

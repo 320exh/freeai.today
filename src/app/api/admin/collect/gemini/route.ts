@@ -3,7 +3,11 @@ import { apiErrorResponse } from "@/lib/api-error";
 import { withRequestLogging } from "@/lib/server-logger";
 import { runGeminiCollector } from "@/lib/collectors/run";
 import { getLastCollectorRuns } from "@/lib/queries";
-import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
+import {
+  verifyAdminReadOnlyAuth,
+  verifyBasicAuth,
+  unauthorizedResponse,
+} from "@/lib/auth";
 
 function originOf(value: string | null): string | null {
   if (!value) return null;
@@ -50,9 +54,10 @@ export const POST = withRequestLogging("/api/admin/collect/gemini", async (req: 
 });
 
 export const GET = withRequestLogging("/api/admin/collect/gemini", async (req: NextRequest) => {
-  const username = await verifyBasicAuth(req.headers.get("authorization"));
-  if (!username) {
+  if (!(await verifyAdminReadOnlyAuth(req.headers.get("authorization")))) {
     return unauthorizedResponse();
   }
-  return NextResponse.json({ runs: getLastCollectorRuns(20) });
+  return NextResponse.json({ runs: getLastCollectorRuns(20) }, {
+    headers: { "Cache-Control": "no-store" },
+  });
 });

@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { verifyBasicAuth, unauthorizedResponse } from "@/lib/auth";
+import {
+  verifyAdminReadOnlyAuth,
+  verifyBasicAuth,
+  unauthorizedResponse,
+} from "@/lib/auth";
 import { RateLimiter, RATE_LIMIT_OPTIONS, extractClientIp, type RateLimitResult } from "@/lib/rate-limit";
 import { createRequestId, logServerEvent, REQUEST_ID_HEADER } from "@/lib/server-logger";
 
@@ -210,7 +214,14 @@ export async function middleware(request: NextRequest) {
     if (attempt?.blockedResponse) {
       return finishMiddlewareResponse(attempt.blockedResponse, request, requestId, startedAt);
     }
-    const username = await verifyBasicAuth(authHeader);
+    const isReadOnlyAdminGet =
+      request.method === "GET" &&
+      (pathname === "/api/verification-queue" ||
+        pathname === "/api/admin/collect/gemini" ||
+        pathname === "/api/admin/collect/openrouter");
+    const username = isReadOnlyAdminGet
+      ? await verifyAdminReadOnlyAuth(authHeader)
+      : await verifyBasicAuth(authHeader);
     if (!username) {
       return finishMiddlewareResponse(
         recordAdminAuthFailure(request, attempt.ip, requestId, startedAt) ?? unauthorizedResponse(),

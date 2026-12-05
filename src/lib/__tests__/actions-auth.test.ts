@@ -8,7 +8,16 @@ vi.mock("next/headers", () => ({
   headers: () => new Map([["authorization", "Basic YWRtaW46dGVzdC1wYXNzd29yZA=="]]), // admin:test-password
 }));
 
+vi.mock("@/lib/collectors/run", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/collectors/run")>();
+  return {
+    ...actual,
+    runOpenRouterCollector: vi.fn().mockResolvedValue({ status: "success" }),
+  };
+});
+
 import { markVerified, adminVerifyRoute, addAvailability, reportChange, adminRunCollector } from "@/lib/actions";
+import { runOpenRouterCollector } from "@/lib/collectors/run";
 
 function requiredRow(row: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!row) throw new Error("Expected a change-history row");
@@ -100,13 +109,12 @@ describe("server action authorization", () => {
   });
 
   it("adminRunCollector requires authentication", async () => {
-    // This tests that the action runs without throwing auth error
-    // (dry run to avoid network calls)
+    // Mock the collector call so this auth test never contacts OpenRouter.
     const result = await adminRunCollector({
       collectorId: "openrouter",
       dryRun: true,
     });
-    // dry run may succeed or fail depending on mock, but should not throw UNAUTHORIZED
     expect(result).toHaveProperty("ok");
+    expect(runOpenRouterCollector).toHaveBeenCalledWith({ dryRun: true });
   });
 });

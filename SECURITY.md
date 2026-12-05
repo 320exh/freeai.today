@@ -37,6 +37,22 @@ Admin HTTP Basic Auth uses `ADMIN_USERNAME` (default `admin`) and the scrypt val
 - The mutating server actions `markVerified`, `adminVerifyRoute`, `addAvailability`,
   `reportChange`, and `adminRunCollector`; each calls `requireAdmin()`.
 
+## Optional broker read-only access
+
+Broker bearer authentication is disabled unless `FREEAI_AGENT_AUTH_ENABLED` is exactly `true`
+and `FREEAI_AGENT_AUTH_MODE` is exactly `broker-rs256`. When enabled, the verifier accepts only
+RS256 JWTs signed by a locally configured public JWK, with the configured issuer, audience, and
+subject, the exact `freeai:verification:read` scope, a unique `jti`, and a lifetime of at most
+five minutes. It does not fetch remote JWKS. Unknown or revoked key IDs and invalid or missing
+configuration fail closed.
+
+Middleware and the route handlers both permit broker bearer identities only on `GET
+/api/verification-queue`, `GET /api/admin/collect/openrouter`, and `GET
+/api/admin/collect/gemini`. Collector POSTs—including `?dryRun=1`—other admin routes, admin
+pages, and Server Actions remain Basic-only. The history and queue responses are marked
+`Cache-Control: no-store`. Setting the gate to `false` leaves owner Basic Auth independent.
+This release does not implement or test the legacy Auth0 agent-token path.
+
 Without valid admin credentials, `/admin` and `/admin/*` return a Basic Auth challenge; fetch
 requests receive a JSON `401` without a browser challenge. Valid admin credentials can access
 `/admin` directly. The admin APIs reject requests without valid admin credentials with `401`;

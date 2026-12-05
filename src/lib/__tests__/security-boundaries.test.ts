@@ -13,6 +13,14 @@ vi.mock("next/headers", () => ({
   headers: () => new Map(currentAuthHeader ? [["authorization", currentAuthHeader]] : []),
 }));
 
+vi.mock("@/lib/collectors/run", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/collectors/run")>();
+  return {
+    ...actual,
+    runOpenRouterCollector: vi.fn().mockResolvedValue({ status: "success" }),
+  };
+});
+
 function setupTestAuth() {
   process.env.ADMIN_USERNAME = "admin";
   const salt = "0123456789abcdef0123456789abcdef";
@@ -131,8 +139,10 @@ describe("Server Action Security Boundaries", () => {
 
     it("adminRunCollector succeeds with authentication", async () => {
       const { adminRunCollector } = await import("@/lib/actions");
+      const { runOpenRouterCollector } = await import("@/lib/collectors/run");
       const result = await adminRunCollector({ collectorId: "openrouter", dryRun: true });
       expect(result).toHaveProperty("ok");
+      expect(runOpenRouterCollector).toHaveBeenCalledWith({ dryRun: true });
     });
   });
 
