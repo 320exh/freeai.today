@@ -23,13 +23,13 @@ import {
 } from "./gemini";
 import {
   GroqCollector,
-  normalizeGroqModel,
   GROQ_PROVIDER_ID,
   GROQ_CATALOG_SNAPSHOT,
+  GROQ_CATALOG_API_URL,
+  GROQ_SOURCE_CATALOG_API_ID,
   GROQ_SOURCE_MODELS_ID,
   GROQ_SOURCE_MODELS_URL,
   GROQ_SOURCE_PRICING_ID,
-  GROQ_SOURCE_PRICING_URL,
   GROQ_SOURCE_RATELIMITS_ID,
   GROQ_SOURCE_RATELIMITS_URL,
   type GroqModel,
@@ -778,7 +778,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
   const apiKey = opts.apiKey ?? process.env.GROQ_API_KEY;
   try {
     if (apiKey) {
-      const prepared = await collector.prepareLive(apiKey);
+      const prepared = await collector.prepareLive(apiKey, opts.fetchImpl as typeof fetch);
       if (prepared.status === "ok") {
         report.warnings.push(
           "Live Groq discovery via /v1/models (catalog) + parsed official Free Plan rate-limits."
@@ -891,6 +891,36 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     }
   }
 
+  if (report.errors.length > 0) {
+    const message = "Groq catalog normalization was incomplete; refusing to mutate existing provider data.";
+    report.status = "failed";
+    report.errorMessage = message;
+    report.warnings.push(message);
+    report.finishedAt = new Date().toISOString();
+    if (!dryRun) {
+      sink.recordRun({
+        id: uid("run"),
+        collector: GROQ_PROVIDER_ID,
+        startedAt,
+        finishedAt: report.finishedAt,
+        status: report.status,
+        dryRun: false,
+        modelsDiscovered: report.modelsDiscovered,
+        freeModels: 0,
+        modelsAdded: 0,
+        modelsChanged: 0,
+        modelsRemoved: 0,
+        freeRoutesAdded: 0,
+        freeRoutesRemoved: 0,
+        errorCount: report.errors.length,
+        warningCount: report.warnings.length,
+        errorMessage: report.errorMessage,
+        summary: JSON.stringify(report, null, 2),
+      });
+    }
+    return report;
+  }
+
   const freeModels = normalized.filter((n) => n.isFree);
   report.freeModels = freeModels.length;
 
@@ -899,15 +929,17 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
 
   const db = getDb();
   const currentActive = db
-    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
-    .all(GROQ_PROVIDER_ID, "live_collector")
+    .prepare(
+      "SELECT id FROM availability WHERE provider_id = ? AND data_origin IN ('live_collector', 'production') AND is_active = 1",
+    )
+    .all(GROQ_PROVIDER_ID)
     .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
-  // Groq sources are created up-front so every imported route links to all of
-  // them (models, pricing, rate-limits).
-  const [modelsSrc, pricingSrc, rateSrc] = !dryRun
+  // Groq sources are created up-front so every imported route links to the
+  // models docs, exact-ID catalog API, pricing, and Free Plan rate limits.
+  const [modelsSrc, pricingSrc, rateSrc, catalogApiSrc] = !dryRun
     ? sink.ensureGroqSources()
-    : [GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_RATELIMITS_ID];
+    : [GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_RATELIMITS_ID, GROQ_SOURCE_CATALOG_API_ID];
 
   for (const n of freeModels) {
     const m = n.model;
@@ -954,7 +986,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
         } else {
           report.existingModels++;
         }
-        const ar = sink.upsertAvailabilityRow(a, pricingSrc);
+        const ar = sink.upsertAvailabilityRow(a, rateSrc, collector.getClaimEvidence(m.id));
         if (ar.added) {
           report.newFreeRoutes.push(a.id);
           report.freeRoutesAdded++;
@@ -965,7 +997,7 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
           report.changedFreeRoutes.push({ id: a.id, fields: ["status/price/access/limits"] });
           report.modelsChanged++;
         }
-        sink.linkSources(a.id, [modelsSrc, rateSrc]);
+        sink.linkSources(a.id, [modelsSrc, pricingSrc, rateSrc, catalogApiSrc]);
       }
     } catch (err) {
       report.errors.push(`Write failed for ${m.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -975,14 +1007,20 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
   for (const currentId of currentActive) {
     if (newFreeAvailIds.has(currentId)) continue;
     const extId = externalIdFromGroqAvailId(currentId);
-    const becamePaid = catalogExternalIds.has(extId);
-    const reason = becamePaid
-      ? "Model is still listed by Groq but is no longer free (now paid-only)."
-      : "Model no longer present in the Groq catalog.";
+    const stillInActiveCatalog = catalogExternalIds.has(extId);
+    const reason = stillInActiveCatalog
+      ? "The exact model ID remains in Groq's active catalog but is absent from the fully parsed Free Plan table. It is withheld from the free-route set as unknown, not classified as paid or unavailable."
+      : "The exact model ID is absent from Groq's active catalog. Inference availability and Free Plan access are unknown; this does not establish that the model is paid or that inference fails.";
     if (dryRun) {
       report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(currentId, reason, GROQ_SOURCE_MODELS_URL);
+      const removed = sink.markGroqNotFree(
+        currentId,
+        reason,
+        rateSrc,
+        collector.getClaimEvidence(extId),
+        stillInActiveCatalog ? GROQ_SOURCE_RATELIMITS_URL : GROQ_CATALOG_API_URL,
+      );
       if (removed) {
         report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;

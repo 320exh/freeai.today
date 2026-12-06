@@ -66,7 +66,9 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
           <ul className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[13px]">
             {p.hasFreeTier && <li><Signal tone="info" strong>Free tier</Signal></li>}
             {p.freeCreditsAmount != null && <li><Signal tone="plum" strong>${p.freeCreditsAmount} free credits</Signal></li>}
-            {!p.requiresPaymentMethod && <li><Signal tone="ok" strong>No card required</Signal></li>}
+            {p.requiresPaymentMethod === false && <li><Signal tone="ok" strong>No card required</Signal></li>}
+            {p.requiresPaymentMethod === true && <li><Signal tone="warn" strong>Payment method required</Signal></li>}
+            {p.requiresPaymentMethod === null && <li><Signal tone="warn" strong>Payment requirement unknown</Signal></li>}
             <li><Signal tone="neutral">{p.requiresSignup ? "Signup required" : "No signup"}</Signal></li>
           </ul>
           {(p.websiteUrl || p.pricingUrl || p.apiDocsUrl) && (

@@ -1297,7 +1297,10 @@
             "$ref": "#/components/schemas/NullableInteger"
           },
           "requiresPaymentMethod": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "requiresSignup": {
             "type": "boolean"

@@ -102,7 +102,7 @@ function rowToProvider(r: SqlRow): Provider {
     rateLimitTpm: nullableNumber(r.rate_limit_tpm),
     dailyRequestLimit: nullableNumber(r.daily_request_limit),
     monthlyTokenLimit: nullableNumber(r.monthly_token_limit),
-    requiresPaymentMethod: !!r.requires_payment_method,
+    requiresPaymentMethod: r.requires_payment_method == null ? null : !!r.requires_payment_method,
     requiresSignup: !!r.requires_signup,
     geographicRestrictions: parseArr(r.geographic_restrictions),
     termsRestrictions: nullableText(r.terms_restrictions),
@@ -710,8 +710,40 @@ function routeFreshnessWithClaims(
   claimEvidence: AvailabilityClaimEvidence[],
 ): FreshnessTier {
   const base = classifyFreshness(availability);
+  const byKey = new Map(claimEvidence.map((observation) => [observation.claimKey, observation]));
+
+  if (availability.providerId === "groq") {
+    if (
+      availability.collectionMode !== "live" ||
+      !["live_collector", "production"].includes(availability.dataOrigin ?? "") ||
+      !["likely", "live_verified"].includes(base)
+    ) {
+      return base;
+    }
+    const exactModelId = availability.modelId;
+    const listing = byKey.get("catalog_listing");
+    const listingValue = listing?.value as
+      | { exactModelId?: unknown; listed?: unknown; active?: unknown }
+      | null;
+    const freePlan = byKey.get("free_plan_inclusion");
+    const freePlanValue = freePlan?.value as
+      | { exactModelId?: unknown; included?: unknown }
+      | null;
+    if (
+      listing?.freshness !== "current" ||
+      listingValue?.exactModelId !== exactModelId ||
+      listingValue.listed !== true ||
+      listingValue.active !== true ||
+      freePlan?.freshness !== "current" ||
+      freePlanValue?.exactModelId !== exactModelId ||
+      freePlanValue.included !== true
+    ) {
+      return "stale";
+    }
+    return base;
+  }
+
   if (
-    availability.providerId !== "openrouter" ||
     availability.dataOrigin !== "live_collector" ||
     availability.collectionMode !== "live" ||
     !["likely", "live_verified"].includes(base)
@@ -719,10 +751,10 @@ function routeFreshnessWithClaims(
     return base;
   }
 
+  if (availability.providerId !== "openrouter") return base;
   const exactModelId = availability.modelId.startsWith("openrouter__")
     ? availability.modelId.slice("openrouter__".length)
     : null;
-  const byKey = new Map(claimEvidence.map((observation) => [observation.claimKey, observation]));
   const listing = byKey.get("catalog_listing");
   const listingValue = listing?.value as { exactModelId?: unknown; listed?: unknown } | null;
   const pricing = byKey.get("pricing");
@@ -802,6 +834,13 @@ export interface ModelFreeRoute {
   availability: Availability;
   provider: Provider;
   freshness: FreshnessTier;
+  sources: Source[];
+  claimEvidence: AvailabilityClaimEvidence[];
+}
+
+export interface WithheldModelRoute {
+  availability: Availability;
+  provider: Provider;
   sources: Source[];
   claimEvidence: AvailabilityClaimEvidence[];
 }
@@ -964,13 +1003,46 @@ export function getFreeModels(): ModelView[] {
   return getModelViews().filter((m) => m.freeRouteCount > 0);
 }
 
-export function getModelView(id: string): (ModelView & { harnessCompat: HarnessCompat[]; sources: Source[]; changes: ChangeHistory[] }) | null {
+export function getModelView(id: string): (
+  ModelView & {
+    harnessCompat: HarnessCompat[];
+    sources: Source[];
+    changes: ChangeHistory[];
+    withheldRoutes: WithheldModelRoute[];
+  }
+) | null {
   const m = getModel(id);
   if (!m) return null;
   const g = loadGraph();
   const mv = enrichModel(m, g);
+  const historyGraph = loadGraph(true);
+  const withheldRoutes = (historyGraph.availByModel.get(id) ?? []).flatMap((availability) => {
+    if (
+      availability.providerId !== "groq" ||
+      availability.isActive ||
+      availability.status !== "unknown"
+    ) {
+      return [];
+    }
+    const claimEvidence = historyGraph.claimEvidenceByAvail.get(availability.id) ?? [];
+    if (
+      !claimEvidence.some((observation) => observation.claimKey === "catalog_listing") ||
+      !claimEvidence.some((observation) => observation.claimKey === "free_plan_inclusion")
+    ) {
+      return [];
+    }
+    const provider = historyGraph.providerMap.get(availability.providerId);
+    if (!provider) return [];
+    return [{
+      availability,
+      provider,
+      sources: historyGraph.sourcesByAvail.get(availability.id) ?? [],
+      claimEvidence,
+    }];
+  }) satisfies WithheldModelRoute[];
   return {
     ...mv,
+    withheldRoutes,
     harnessCompat: g.hcByModel.get(id) ?? [],
     sources: getSources({ modelId: id }),
     changes: getChanges(200).filter((c) => c.entityId.includes(id) || c.entityId.includes(`${m.providerId}__`)),

@@ -78,7 +78,7 @@ export default function ProvidersPage() {
                     <div className="flex flex-wrap gap-1 mt-2 md:mt-0">
                       {p.hasFreeTier && <Tag tone="info">Free tier</Tag>}
                       {p.freeCreditsAmount != null && <Tag tone="plum">${p.freeCreditsAmount} credits</Tag>}
-                      {!p.requiresPaymentMethod && <Tag tone="ok">No card</Tag>}
+                      {p.requiresPaymentMethod === false && <Tag tone="ok">No card</Tag>}
                       {!p.hasFreeTier && p.freeCreditsAmount == null && p.requiresPaymentMethod && (
                         <span className="text-[12px] text-[var(--fg-mute)]">—</span>
                       )}

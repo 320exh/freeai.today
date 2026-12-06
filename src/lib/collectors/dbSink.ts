@@ -19,6 +19,8 @@ import {
 } from "./gemini";
 import {
   GROQ_PROVIDER_ID,
+  GROQ_CATALOG_API_URL,
+  GROQ_SOURCE_CATALOG_API_ID,
   GROQ_SOURCE_MODELS_ID,
   GROQ_SOURCE_MODELS_URL,
   GROQ_SOURCE_PRICING_ID,
@@ -328,32 +330,45 @@ export class DbCollectorSink implements CollectorSink {
       `INSERT OR IGNORE INTO providers
         (id, name, category, website_url, api_docs_url, pricing_url, has_free_tier,
          requires_payment_method, requires_signup, status, data_origin, verification_confidence, last_verified_at)
-        VALUES (?, 'Groq', 'direct_api', 'https://groq.com', 'https://console.groq.com/docs',
-         'https://groq.com/pricing', 1, 0, 1, 'available', 'live_collector', 'likely', ?)`
+         VALUES (?, 'Groq', 'direct_api', 'https://groq.com', 'https://console.groq.com/docs',
+          'https://groq.com/pricing', 1, NULL, 1, 'available', 'live_collector', 'likely', ?)`
     ).run(GROQ_PROVIDER_ID, this.today);
     db.prepare(
       `UPDATE providers SET name='Groq', category='direct_api', website_url='https://groq.com',
         api_docs_url='https://console.groq.com/docs', pricing_url='https://groq.com/pricing',
-        has_free_tier=1, requires_payment_method=0, requires_signup=1, status='available',
+         has_free_tier=1, requires_payment_method=NULL, requires_signup=1, status='available',
         data_origin='live_collector', verification_confidence='likely', last_verified_at=?
        WHERE id=?`
     ).run(this.today, GROQ_PROVIDER_ID);
   }
 
-  ensureGroqSources(): [string, string, string] {
+  ensureGroqSources(): [string, string, string, string] {
     const db = getDb();
-    const ensure = (id: string, url: string, title: string, notes: string) => {
+    const ensure = (
+      id: string,
+      url: string,
+      title: string,
+      notes: string,
+      sourceType: "official_docs" | "official_api" = "official_docs",
+    ) => {
       db.prepare(
         `INSERT INTO sources
           (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
-         VALUES (?, ?, ?, 'official_docs', ?, 1, 'verified', ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, 1, 'verified', ?, ?, ?)
          ON CONFLICT(url) DO UPDATE SET last_checked_at=excluded.last_checked_at, date_last_checked=excluded.date_last_checked`
-      ).run(id, url, title, GROQ_PROVIDER_ID, this.today, this.today, notes);
+      ).run(id, url, title, sourceType, GROQ_PROVIDER_ID, this.today, this.today, notes);
     };
     ensure(GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_MODELS_URL, "Groq — Models", "Authoritative model list (https://console.groq.com/docs/models).");
+    ensure(
+      GROQ_SOURCE_CATALOG_API_ID,
+      GROQ_CATALOG_API_URL,
+      "Groq — Models API",
+      "Exact model IDs and active catalog observations (GET /openai/v1/models).",
+      "official_api",
+    );
     ensure(GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_PRICING_URL, "Groq — Pricing", "Authoritative free-tier / paid pricing.");
     ensure(GROQ_SOURCE_RATELIMITS_ID, GROQ_SOURCE_RATELIMITS_URL, "Groq — Rate limits", "Per-model free-tier rate limits (RPM/TPM/RPD).");
-    return [GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_RATELIMITS_ID];
+    return [GROQ_SOURCE_MODELS_ID, GROQ_SOURCE_PRICING_ID, GROQ_SOURCE_RATELIMITS_ID, GROQ_SOURCE_CATALOG_API_ID];
   }
 
   ensureSambaNovaProvider(): void {
@@ -727,6 +742,54 @@ export class DbCollectorSink implements CollectorSink {
     });
     invalidateRouteCache();
     return true;
+    });
+  }
+
+  /** Withhold a Groq route after a complete catalog and Free Plan refresh. */
+  markGroqNotFree(
+    availabilityId: string,
+    reason: string,
+    sourceId: string,
+    claimObservations: ClaimEvidenceObservation[],
+    sourceUrl = GROQ_SOURCE_RATELIMITS_URL,
+  ): boolean {
+    return withTransaction(() => {
+      const db = getDb();
+      const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
+      if (
+        !existing ||
+        existing.is_active !== 1 ||
+        existing.provider_id !== GROQ_PROVIDER_ID
+      ) {
+        return false;
+      }
+      db.prepare(
+        `UPDATE availability
+            SET is_active=0, status='unknown',
+                verification_confidence=CASE
+                  WHEN data_origin='production' THEN verification_confidence
+                  ELSE 'unverified'
+                END,
+                verification_notes=?
+          WHERE id=?`,
+      ).run(reason, availabilityId);
+      this.recordChange({
+        entityType: "availability",
+        entityId: availabilityId,
+        fieldChanged: "free_route_withheld",
+        oldValue: `${existing.verification_confidence}/${existing.status}`,
+        newValue: "unknown",
+        changeSource: "automated",
+        sourceUrl,
+        notes: reason,
+      });
+      this.linkSources(
+        availabilityId,
+        claimObservations.map((observation) => observation.sourceId ?? sourceId),
+      );
+      this.recordClaims(availabilityId, claimObservations, sourceId);
+      invalidateRouteCache();
+      return true;
     });
   }
 

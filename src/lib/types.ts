@@ -104,7 +104,7 @@ export interface Provider {
   rateLimitTpm: number | null;
   dailyRequestLimit: number | null;
   monthlyTokenLimit: number | null;
-  requiresPaymentMethod: boolean;
+  requiresPaymentMethod: boolean | null;
   requiresSignup: boolean;
   geographicRestrictions: string[];
   termsRestrictions: string | null;
