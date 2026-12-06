@@ -166,6 +166,32 @@ export interface Availability {
   verifiedBy?: string | null;
 }
 
+/** One automated observation for a specific provider-route claim. */
+export interface ClaimEvidenceObservation {
+  claimKey: string;
+  value: unknown;
+  freshnessTtlMs: number;
+  sourceId?: string | null;
+  sourceUrl?: string;
+  sourceTitle?: string | null;
+  observedAt?: string;
+  confidence?: VerificationConfidence;
+}
+
+export interface AvailabilityClaimEvidence {
+  availabilityId: string;
+  claimKey: string;
+  value: unknown;
+  sourceId: string | null;
+  sourceUrl: string;
+  sourceTitle: string | null;
+  observedAt: string;
+  freshnessTtlMs: number;
+  expiresAt: string;
+  freshness: "current" | "stale";
+  confidence: VerificationConfidence;
+}
+
 export interface Source {
   id: string;
   url: string;

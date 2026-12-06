@@ -60,7 +60,13 @@ export function ModelCard({ m }: { m: ModelView }) {
       {/* Identity */}
       <div className="min-w-0 flex items-start gap-2.5">
         <span className="mt-[6px]">
-          <StatusIcon status={status} />
+          <StatusIcon
+            status={status}
+            providerId={best?.availability.providerId}
+            dataOrigin={best?.availability.dataOrigin}
+            collectionMode={best?.availability.collectionMode}
+            freshness={best?.freshness}
+          />
         </span>
         <div className="min-w-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -103,9 +109,21 @@ export function ModelCard({ m }: { m: ModelView }) {
 
       {/* Trust */}
       <div className="flex flex-wrap md:flex-col gap-x-3 gap-y-0.5 mt-1.5 md:mt-0 pl-[19px] md:pl-0">
-        <StatusPill status={status} showContext />
+        <StatusPill
+          status={status}
+          showContext
+          providerId={best?.availability.providerId}
+          dataOrigin={best?.availability.dataOrigin}
+          collectionMode={best?.availability.collectionMode}
+          freshness={best?.freshness}
+        />
         <FreshnessBadge tier={m.bestFreshness} showContext />
-        <ConfidenceBadge conf={m.bestConfidence} showContext />
+        <ConfidenceBadge
+          conf={m.bestConfidence}
+          showContext
+          dataOrigin={best?.availability.dataOrigin}
+          freshness={best?.freshness}
+        />
       </div>
     </Link>
   );

@@ -19,4 +19,32 @@ describe("forced-colors status labels", () => {
     expect(renderToStaticMarkup(createElement(ConfidenceBadge, { conf: "likely", showContext: true })))
       .toContain("Confidence:</span>Likely");
   });
+
+  it("labels OpenRouter catalog evidence as listed, or last listed when stale", () => {
+    const common = {
+      status: "available" as const,
+      showContext: true,
+      providerId: "openrouter",
+      dataOrigin: "live_collector" as const,
+      collectionMode: "live" as const,
+    };
+    expect(
+      renderToStaticMarkup(createElement(StatusPill, { ...common, freshness: "likely" })),
+    ).toContain("Status:</span>Listed");
+    expect(
+      renderToStaticMarkup(createElement(StatusPill, { ...common, freshness: "stale" })),
+    ).toContain("Status:</span>Last listed");
+  });
+
+  it("does not present automated confidence as human verification", () => {
+    const html = renderToStaticMarkup(
+      createElement(ConfidenceBadge, {
+        conf: "verified",
+        dataOrigin: "live_collector",
+        freshness: "likely",
+      }),
+    );
+    expect(html).toContain("Source verified");
+    expect(html).not.toContain("Human verified");
+  });
 });

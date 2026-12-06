@@ -36,7 +36,11 @@ import {
   SAMBANOVA_SOURCE_RATELIMITS_ID,
 } from "./sambanova";
 import type { CollectorSink, NormalizedAvailability, CollectorResult } from "./types";
-import type { VerificationConfidence, CollectionMode } from "../types";
+import type {
+  ClaimEvidenceObservation,
+  VerificationConfidence,
+  CollectionMode,
+} from "../types";
 import { invalidateRouteCache } from "../intelligence";
 
 function j(v: unknown): string | null {
@@ -54,6 +58,18 @@ function rowText(value: unknown): string {
 
 function rowNullableText(value: unknown): string | null {
   return value == null ? null : rowText(value);
+}
+
+function canonicalJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => [key, canonicalJsonValue(entry)]),
+    );
+  }
+  return value;
 }
 
 // Confidence ordering for provenance preservation (Decision 3, §14c): a collector
@@ -198,6 +214,77 @@ export class DbCollectorSink implements CollectorSink {
 
   linkSources(availabilityId: string, sourceIds: string[]): void {
     for (const sid of sourceIds) this.linkSource(availabilityId, sid);
+  }
+
+  private recordClaims(
+    availabilityId: string,
+    observations: ClaimEvidenceObservation[],
+    sourceId: string,
+  ): void {
+    const db = getDb();
+    const current = db.prepare(
+      "SELECT value_json, source_id, source_url FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = ?",
+    );
+    const history = db.prepare(
+      `INSERT INTO availability_claim_evidence_history
+        (id, availability_id, claim_key, previous_value_json, new_value_json, source_id, source_url, observed_at, confidence)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const upsert = db.prepare(
+      `INSERT INTO availability_claim_evidence
+        (availability_id, claim_key, value_json, source_id, source_url, source_title, observed_at, freshness_ttl_ms, confidence)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(availability_id, claim_key) DO UPDATE SET
+         value_json=excluded.value_json,
+         source_id=excluded.source_id,
+         source_url=excluded.source_url,
+         source_title=excluded.source_title,
+         observed_at=excluded.observed_at,
+         freshness_ttl_ms=excluded.freshness_ttl_ms,
+         confidence=excluded.confidence`,
+    );
+
+    for (const observation of observations) {
+      const valueJson = JSON.stringify(canonicalJsonValue(observation.value)) ?? "null";
+      const evidenceSourceId = observation.sourceId ?? sourceId;
+      const sourceUrl = observation.sourceUrl ?? OPENROUTER_SOURCE_URL;
+      const sourceTitle = observation.sourceTitle ?? "OpenRouter Models API";
+      const observedAt = observation.observedAt ?? this.nowIso;
+      const confidence = observation.confidence ?? "likely";
+      const previous = current.get(availabilityId, observation.claimKey) as
+        | { value_json: string; source_id: string | null; source_url: string }
+        | undefined;
+
+      if (
+        !previous ||
+        previous.value_json !== valueJson ||
+        previous.source_id !== evidenceSourceId ||
+        previous.source_url !== sourceUrl
+      ) {
+        history.run(
+          this.uid("claim"),
+          availabilityId,
+          observation.claimKey,
+          previous?.value_json ?? null,
+          valueJson,
+          evidenceSourceId,
+          sourceUrl,
+          observedAt,
+          confidence,
+        );
+      }
+      upsert.run(
+        availabilityId,
+        observation.claimKey,
+        valueJson,
+        evidenceSourceId,
+        sourceUrl,
+        sourceTitle,
+        observedAt,
+        observation.freshnessTtlMs,
+        confidence,
+      );
+    }
   }
 
   ensureGeminiProvider(): void {
@@ -416,7 +503,11 @@ export class DbCollectorSink implements CollectorSink {
     });
   }
 
-  upsertAvailabilityRow(a: NormalizedAvailabilityRow, sourceId: string): {
+  upsertAvailabilityRow(
+    a: NormalizedAvailabilityRow,
+    sourceId: string,
+    claimObservations: ClaimEvidenceObservation[] = [],
+  ): {
     added: boolean;
     changed: boolean;
     reactivated: boolean;
@@ -479,6 +570,7 @@ export class DbCollectorSink implements CollectorSink {
         notes: "Initial import by live collector.",
       });
       this.linkSource(a.id, sourceId);
+      this.recordClaims(a.id, claimObservations, sourceId);
       invalidateRouteCache();
       return { added: true, changed: false, reactivated: false };
     }
@@ -518,6 +610,7 @@ export class DbCollectorSink implements CollectorSink {
 
     if (changes.length === 0 && !reactivated && !notesChanged) {
       db.prepare("UPDATE availability SET last_verified_at = ? WHERE id = ?").run(this.today, a.id);
+      this.recordClaims(a.id, claimObservations, sourceId);
       return { added: false, changed: false, reactivated: false };
     }
 
@@ -537,6 +630,7 @@ export class DbCollectorSink implements CollectorSink {
       effCollectionMode, wantNotes, a.id
     );
     this.linkSource(a.id, sourceId);
+    this.recordClaims(a.id, claimObservations, sourceId);
 
     // Only record change/verification history when an actual field changed or the
     // route was reactivated. A note-only refresh (e.g. updated "last checked" date)
@@ -633,6 +727,83 @@ export class DbCollectorSink implements CollectorSink {
     });
     invalidateRouteCache();
     return true;
+    });
+  }
+
+  /**
+   * Remove a provider route from the public free set without claiming it is
+   * unavailable. Used only after a complete successful OpenRouter catalog read.
+   */
+  markOpenRouterNotFree(
+    availabilityId: string,
+    reason: string,
+    sourceId: string,
+    claimObservations: ClaimEvidenceObservation[],
+  ): boolean {
+    return withTransaction(() => {
+      const db = getDb();
+      const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
+      if (!existing || existing.is_active !== 1) return false;
+      db.prepare(
+        `UPDATE availability
+            SET is_active=0, status='unknown',
+                verification_confidence=CASE
+                  WHEN data_origin='production' THEN verification_confidence
+                  ELSE 'unverified'
+                END,
+                verification_notes=?
+          WHERE id=?`,
+      ).run(reason, availabilityId);
+      this.recordChange({
+        entityType: "availability",
+        entityId: availabilityId,
+        fieldChanged: "free_route_withheld",
+        oldValue: `${existing.verification_confidence}/${existing.status}`,
+        newValue: "unverified/unknown",
+        changeSource: "automated",
+        sourceUrl: OPENROUTER_SOURCE_URL,
+        notes: reason,
+      });
+      this.recordClaims(availabilityId, claimObservations, sourceId);
+      invalidateRouteCache();
+      return true;
+    });
+  }
+
+  /** Record a complete-catalog negative listing, without inferring inference failure. */
+  markOpenRouterUnlisted(
+    availabilityId: string,
+    reason: string,
+    sourceId: string,
+    claimObservation: ClaimEvidenceObservation,
+  ): boolean {
+    return withTransaction(() => {
+      const db = getDb();
+      const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
+      if (!existing || existing.is_active !== 1) return false;
+      db.prepare(
+        `UPDATE availability
+            SET is_active=0, status='unknown',
+                verification_confidence=CASE
+                  WHEN data_origin='production' THEN verification_confidence
+                  ELSE 'unverified'
+                END,
+                verification_notes=?
+          WHERE id=?`,
+      ).run(reason, availabilityId);
+      this.recordChange({
+        entityType: "availability",
+        entityId: availabilityId,
+        fieldChanged: "catalog_unlisted",
+        oldValue: `${existing.verification_confidence}/${existing.status}`,
+        newValue: "unverified/unknown",
+        changeSource: "automated",
+        sourceUrl: OPENROUTER_SOURCE_URL,
+        notes: reason,
+      });
+      this.recordClaims(availabilityId, [claimObservation], sourceId);
+      invalidateRouteCache();
+      return true;
     });
   }
 

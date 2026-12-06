@@ -2,6 +2,8 @@ import { getDb } from "../db";
 import {
   OpenRouterCollector,
   normalizeModel,
+  getOpenRouterClaimEvidence,
+  getOpenRouterUnlistedEvidence,
   OPENROUTER_PROVIDER_ID,
   OPENROUTER_SOURCE_URL,
   type OpenRouterModel,
@@ -229,9 +231,16 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
     )
     .get(OPENROUTER_PROVIDER_ID);
   const prevCount = prevRun ? Number(prevRun.models_discovered) : 0;
-  const SUSPICIOUS = prevCount > 20 && rawModels.length < prevCount * 0.5;
+  const existingActiveRoute = getDb()
+    .prepare("SELECT 1 AS found FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1 LIMIT 1")
+    .get(OPENROUTER_PROVIDER_ID, "live_collector");
+  const SUSPICIOUS_EMPTY = rawModels.length === 0 && !!existingActiveRoute;
+  const SUSPICIOUS_SHRINK = prevCount > 20 && rawModels.length < prevCount * 0.5;
+  const SUSPICIOUS = SUSPICIOUS_EMPTY || SUSPICIOUS_SHRINK;
   if (SUSPICIOUS) {
-    const msg = `Catalog returned only ${rawModels.length} models, far below the previous run's ${prevCount}. Treating as a partial/truncated response — refusing to mutate existing data.`;
+    const msg = SUSPICIOUS_EMPTY
+      ? "Catalog returned no models while active OpenRouter routes exist. Treating the response as incomplete — refusing to mutate existing data."
+      : `Catalog returned only ${rawModels.length} models, far below the previous run's ${prevCount}. Treating as a partial/truncated response — refusing to mutate existing data.`;
     report.status = "failed";
     report.warnings.push(msg);
     report.errorMessage = msg;
@@ -272,19 +281,49 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
       report.errors.push(`Normalize failed for ${raw?.id ?? "?"}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-
   const freeModels = normalized.filter((n) => n.isFree);
   report.freeModels = freeModels.length;
 
-  const catalogExternalIds = new Set(normalized.map((n) => n.raw.id));
+  if (report.errors.length > 0 || report.warnings.length > 0) {
+    report.status = "partial";
+    const malformedMessage =
+      "Catalog contained malformed entries; refusing to mutate existing catalog data or renew claim evidence.";
+    report.errorMessage = malformedMessage;
+    report.warnings.push(malformedMessage);
+    report.finishedAt = new Date().toISOString();
+    if (!dryRun) {
+      sink.recordRun({
+        id: uid("run"),
+        collector: OPENROUTER_PROVIDER_ID,
+        startedAt,
+        finishedAt: report.finishedAt,
+        status: report.status,
+        dryRun: false,
+        modelsDiscovered: report.modelsDiscovered,
+        freeModels: report.freeModels,
+        modelsAdded: 0,
+        modelsChanged: 0,
+        modelsRemoved: 0,
+        freeRoutesAdded: 0,
+        freeRoutesRemoved: 0,
+        errorCount: report.errors.length,
+        warningCount: report.warnings.length,
+        errorMessage: report.errorMessage,
+        summary: JSON.stringify(report, null, 2),
+      });
+    }
+    return report;
+  }
+
+  const normalizedByExternalId = new Map(normalized.map((n) => [n.raw.id, n]));
   const newFreeAvailIds = new Set(freeModels.map((n) => n.availability!.id));
 
   const db = getDb();
+  const sourceId = dryRun ? null : sink.ensureSource();
   const currentActive = db
     .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
     .all(OPENROUTER_PROVIDER_ID, "live_collector")
     .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
-
   for (const n of freeModels) {
     const m = n.model;
     const a = n.availability!;
@@ -326,8 +365,11 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
         } else {
           report.existingModels++;
         }
-        const sourceId = sink.ensureSource();
-        const ar = sink.upsertAvailabilityRow(a, sourceId);
+        const ar = sink.upsertAvailabilityRow(
+          a,
+          sourceId!,
+          getOpenRouterClaimEvidence(n.raw, n.free.pricingClass),
+        );
         if (ar.added) {
           report.newFreeRoutes.push(a.id);
           report.freeRoutesAdded++;
@@ -347,14 +389,28 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
   for (const currentId of currentActive) {
     if (newFreeAvailIds.has(currentId)) continue;
     const extId = externalIdFromAvailId(currentId);
-    const becamePaid = catalogExternalIds.has(extId);
-    const reason = becamePaid
-      ? "Model is still listed by OpenRouter but is no longer free (pricing > 0)."
-      : "Model no longer present in the OpenRouter live catalog.";
+    const stillListed = normalizedByExternalId.get(extId);
     if (dryRun) {
       report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(currentId, reason, OPENROUTER_SOURCE_URL);
+      const reason = stillListed
+        ? stillListed.free.pricingClass === "paid"
+          ? "OpenRouter reports a positive published price; withheld from zero-cost free routes. This does not establish account billing or access."
+          : "Current OpenRouter pricing evidence is incomplete or unsupported; withheld as unknown, not classified as paid or unavailable."
+        : "The exact model ID is absent from the successful OpenRouter catalog response; inference availability is unknown.";
+      const removed = stillListed
+        ? sink.markOpenRouterNotFree(
+            currentId,
+            reason,
+            sourceId!,
+            getOpenRouterClaimEvidence(stillListed.raw, stillListed.free.pricingClass),
+          )
+        : sink.markOpenRouterUnlisted(
+            currentId,
+            reason,
+            sourceId!,
+            getOpenRouterUnlistedEvidence(extId),
+          );
       if (removed) {
         report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;
@@ -363,7 +419,9 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
   }
 
   report.finishedAt = new Date().toISOString();
-  if (report.errors.length > 0 && report.status === "success") report.status = "partial";
+  if ((report.errors.length > 0 || report.warnings.length > 0) && report.status === "success") {
+    report.status = "partial";
+  }
 
   if (!dryRun) {
     sink.ensureProvider();

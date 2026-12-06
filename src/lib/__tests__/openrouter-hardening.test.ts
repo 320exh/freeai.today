@@ -194,7 +194,7 @@ describe("change detection scenarios", () => {
     expect(ch.old_value).toBeNull();
   });
 
-  it("Scenario B — free becomes paid: marked unavailable, history preserved", async () => {
+  it("Scenario B — free becomes paid: withheld as unknown, history preserved", async () => {
     await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", FREE_PRICING)]) });
     expect(activeAvailCount()).toBe(1);
     const r = await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", PAID_PRICING)]) });
@@ -203,18 +203,29 @@ describe("change detection scenarios", () => {
     const db = getDb();
     const a = db.prepare("SELECT * FROM availability WHERE id = 'openrouter__a/b__openrouter'").get() as any;
     expect(a.is_active).toBe(0);
-    expect(a.status).toBe("unavailable");
-    // history is preserved (the original 'added' + the 'removed')
+    expect(a.status).toBe("unknown");
+    // history is preserved (the original 'added' + the automated withholding)
     expect(changeCountFor("openrouter__a/b__openrouter")).toBeGreaterThanOrEqual(2);
   });
 
-  it("Scenario C — free model disappears: marked removed, NOT deleted", async () => {
-    await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", FREE_PRICING)]) });
-    const r = await runOpenRouterCollector({ fetchImpl: catalogFetch([]) });
+  it("Scenario C — free model disappears from a complete catalog: withheld, NOT deleted", async () => {
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([
+        mkModel("a/b", FREE_PRICING),
+        mkModel("author/other", PAID_PRICING),
+      ]),
+    });
+    const r = await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("author/other", PAID_PRICING)]),
+    });
     expect(r.removedFreeRoutes.length).toBe(1);
     expect(activeAvailCount()).toBe(0);
-    // row still exists (preserved, not deleted)
+    // Row remains for exact-ID negative catalog evidence; status is unknown.
     expect(availCount()).toBe(1);
+    const route = getDb().prepare(
+      "SELECT status FROM availability WHERE id = 'openrouter__a/b__openrouter'",
+    ).get() as { status?: unknown } | undefined;
+    expect(route?.status).toBe("unknown");
   });
 
   it("Scenario D — free model changes context length: current updated, history preserved", async () => {
@@ -327,11 +338,11 @@ describe("failure safety preserves existing data", () => {
     expect(availCount()).toBe(before);
   });
 
-  it("empty model array leaves existing data untouched", async () => {
+  it("empty model array fails closed and leaves existing data untouched", async () => {
     await seedLiveData();
     const before = availCount();
     const r = await runOpenRouterCollector({ fetchImpl: catalogFetch([]) });
-    expect(r.status).toBe("success");
+    expect(r.status).toBe("failed");
     expect(r.freeModels).toBe(0);
     expect(availCount()).toBe(before);
   });
@@ -345,7 +356,7 @@ describe("failure safety preserves existing data", () => {
       { pricing: { prompt: "0", completion: "0" } } as any, // missing id
     ]);
     const r = await runOpenRouterCollector({ fetchImpl: cat });
-    expect(r.status).toBe("success");
+    expect(r.status).toBe("partial");
     expect(availCount()).toBe(before); // the broken entries were skipped
     expect(r.warnings.length).toBeGreaterThan(0);
   });

@@ -13,6 +13,8 @@ import type {
   ProviderCategory,
   VerificationConfidence,
   FreshnessTier,
+  DataOrigin,
+  CollectionMode,
 } from "@/lib/types";
 
 /* ------------------------------------------------------------------ */
@@ -114,28 +116,73 @@ export function AccessBadge({ type, short = false }: { type: AccessType; short?:
   );
 }
 
-export function StatusPill({ status, showContext = false }: { status: AvailabilityStatus; showContext?: boolean }) {
+interface StatusEvidenceContext {
+  providerId?: string;
+  dataOrigin?: DataOrigin;
+  collectionMode?: CollectionMode;
+  freshness?: FreshnessTier;
+}
+
+function statusPresentation(status: AvailabilityStatus, context: StatusEvidenceContext = {}) {
+  if (
+    status === "available" &&
+    context.providerId === "openrouter" &&
+    context.dataOrigin === "live_collector" &&
+    context.collectionMode === "live"
+  ) {
+    if (context.freshness !== "likely") {
+      return {
+        label: "Last listed",
+        tone: "warn" as Tone,
+        title: "The OpenRouter catalog observation is missing or expired; this does not establish current listing, inference success, or uptime.",
+      };
+    }
+    return {
+      label: "Listed",
+      tone: "info" as Tone,
+      title: "Listed by OpenRouter's public catalog; inference success, uptime, and account-specific eligibility were not checked.",
+    };
+  }
+  return {
+    label: STATUS_LABELS[status],
+    tone: STATUS_TONE[status] ?? "neutral",
+    title: `Status: ${STATUS_LABELS[status]}`,
+  };
+}
+
+export function StatusPill({
+  status,
+  showContext = false,
+  providerId,
+  dataOrigin,
+  collectionMode,
+  freshness,
+}: { status: AvailabilityStatus; showContext?: boolean } & StatusEvidenceContext) {
+  const presentation = statusPresentation(status, { providerId, dataOrigin, collectionMode, freshness });
   return (
-    <Signal tone={STATUS_TONE[status] ?? "neutral"} strong title={`Status: ${STATUS_LABELS[status]}`}>
+    <Signal tone={presentation.tone} strong title={presentation.title}>
       {showContext ? (
         <>
           <span className="text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--fg-mute)]">Status:</span>
-          {STATUS_LABELS[status]}
+          {presentation.label}
         </>
-      ) : STATUS_LABELS[status]}
+      ) : presentation.label}
     </Signal>
   );
 }
 
 /** Compact status marker (square) with an accessible label. */
-export function StatusIcon({ status }: { status: AvailabilityStatus }) {
+export function StatusIcon({ status, providerId, dataOrigin, collectionMode, freshness }: {
+  status: AvailabilityStatus;
+} & StatusEvidenceContext) {
+  const presentation = statusPresentation(status, { providerId, dataOrigin, collectionMode, freshness });
   return (
     <span
       role="img"
-      aria-label={STATUS_LABELS[status]}
-      title={STATUS_LABELS[status]}
+      aria-label={presentation.label}
+      title={presentation.title}
       data-status={status}
-      data-tone={STATUS_TONE[status] ?? "neutral"}
+      data-tone={presentation.tone}
       className="inline-block w-[9px] h-[9px] rounded-[1px] shrink-0"
       style={{ background: "var(--tone)" }}
     />
@@ -147,15 +194,48 @@ export function CapBadge({ label, on }: { label: string; on: boolean }) {
   return <Tag>{label}</Tag>;
 }
 
-export function ConfidenceBadge({ conf, showContext = false }: { conf: VerificationConfidence; showContext?: boolean }) {
+export function ConfidenceBadge({
+  conf,
+  showContext = false,
+  dataOrigin,
+  freshness,
+}: {
+  conf: VerificationConfidence;
+  showContext?: boolean;
+  dataOrigin?: DataOrigin;
+  freshness?: FreshnessTier;
+}) {
+  const sourceVerified = conf === "verified" && dataOrigin === "live_collector";
+  const humanVerified = conf === "verified" && dataOrigin === "production";
+  const baseLabel = sourceVerified
+    ? "Source verified"
+    : humanVerified
+      ? "Human verified"
+      : (CONF_LABELS[conf] ?? conf);
+  const evidenceStale = freshness != null && !["likely", "live_verified"].includes(freshness);
+  const label = evidenceStale ? `${baseLabel} · ${freshness}` : baseLabel;
+  const tone = evidenceStale
+    ? freshness === "expired"
+      ? "bad"
+      : freshness === "stale"
+        ? "alert"
+        : "warn"
+    : CONF_TONE[conf] ?? "neutral";
+  const title = evidenceStale
+    ? `Confidence is based on evidence that is ${freshness}; it does not establish a current claim.`
+    : sourceVerified
+      ? "Automated source corroboration is not a human/admin review."
+      : humanVerified
+        ? "A human/admin verified this route and its evidence."
+        : `Confidence: ${CONF_LABELS[conf] ?? conf}`;
   return (
-    <Signal tone={CONF_TONE[conf] ?? "neutral"} title={`Confidence: ${CONF_LABELS[conf] ?? conf}`}>
+    <Signal tone={tone} title={title}>
       {showContext ? (
         <>
           <span className="text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--fg-mute)]">Confidence:</span>
-          {CONF_LABELS[conf] ?? conf}
+          {label}
         </>
-      ) : CONF_LABELS[conf] ?? conf}
+      ) : label}
     </Signal>
   );
 }

@@ -19,6 +19,7 @@ import type {
   CollectionMode,
   ProviderCategory,
   VerificationHistory,
+  AvailabilityClaimEvidence,
 } from "./types";
 
 export function ensureSeeded(): void {
@@ -200,6 +201,34 @@ function rowToSource(r: SqlRow): Source {
     lastCheckedAt: nullableText(r.last_checked_at),
     lastChangedAt: nullableText(r.last_changed_at),
     notes: nullableText(r.notes),
+  };
+}
+
+function rowToClaimEvidence(r: SqlRow, now = Date.now()): AvailabilityClaimEvidence | null {
+  const observedAt = nullableText(r.observed_at);
+  const ttlMs = nullableNumber(r.freshness_ttl_ms);
+  const observedMs = observedAt ? Date.parse(observedAt) : Number.NaN;
+  if (!observedAt || !Number.isFinite(observedMs) || ttlMs == null || ttlMs <= 0) return null;
+
+  let value: unknown;
+  try {
+    value = JSON.parse(text(r.value_json));
+  } catch {
+    value = text(r.value_json);
+  }
+  const expiresAt = new Date(observedMs + ttlMs).toISOString();
+  return {
+    availabilityId: text(r.availability_id),
+    claimKey: text(r.claim_key),
+    value,
+    sourceId: nullableText(r.source_id),
+    sourceUrl: text(r.source_url),
+    sourceTitle: nullableText(r.source_title),
+    observedAt,
+    freshnessTtlMs: ttlMs,
+    expiresAt,
+    freshness: observedMs <= now && observedMs + ttlMs > now ? "current" : "stale",
+    confidence: text(r.confidence) as VerificationConfidence,
   };
 }
 
@@ -676,6 +705,45 @@ export function classifyFreshness(a: Availability, thresholdDays = STALE_THRESHO
   return "unverified";
 }
 
+function routeFreshnessWithClaims(
+  availability: Availability,
+  claimEvidence: AvailabilityClaimEvidence[],
+): FreshnessTier {
+  const base = classifyFreshness(availability);
+  if (
+    availability.providerId !== "openrouter" ||
+    availability.dataOrigin !== "live_collector" ||
+    availability.collectionMode !== "live" ||
+    !["likely", "live_verified"].includes(base)
+  ) {
+    return base;
+  }
+
+  const exactModelId = availability.modelId.startsWith("openrouter__")
+    ? availability.modelId.slice("openrouter__".length)
+    : null;
+  const byKey = new Map(claimEvidence.map((observation) => [observation.claimKey, observation]));
+  const listing = byKey.get("catalog_listing");
+  const listingValue = listing?.value as { exactModelId?: unknown; listed?: unknown } | null;
+  const pricing = byKey.get("pricing");
+  const pricingValue = pricing?.value as
+    | { exactModelId?: unknown; classification?: unknown }
+    | null;
+
+  if (
+    !exactModelId ||
+    listing?.freshness !== "current" ||
+    listingValue?.exactModelId !== exactModelId ||
+    listingValue.listed !== true ||
+    pricing?.freshness !== "current" ||
+    pricingValue?.exactModelId !== exactModelId ||
+    pricingValue.classification !== "zero_cost_inference"
+  ) {
+    return "stale";
+  }
+  return base;
+}
+
 export function isFreeAccess(a: Availability): boolean {
   return a.isActive && FREE_STATUSES.includes(a.status);
 }
@@ -735,6 +803,7 @@ export interface ModelFreeRoute {
   provider: Provider;
   freshness: FreshnessTier;
   sources: Source[];
+  claimEvidence: AvailabilityClaimEvidence[];
 }
 
 export interface ModelView extends Model {
@@ -760,6 +829,7 @@ export interface Graph {
   availByModel: Map<string, Availability[]>;
   hcByModel: Map<string, HarnessCompat[]>;
   sourcesByAvail: Map<string, Source[]>;
+  claimEvidenceByAvail: Map<string, AvailabilityClaimEvidence[]>;
 }
 
 export function loadGraph(includeHistorical = false): Graph {
@@ -773,6 +843,9 @@ export function loadGraph(includeHistorical = false): Graph {
     SELECT aus.availability_id AS linked_availability_id, s.* FROM availability_sources aus
     JOIN sources s ON s.id = aus.source_id
   `).all();
+  const claimEvidenceRows = db.prepare(
+    "SELECT * FROM availability_claim_evidence",
+  ).all();
 
   const modelMap = new Map(models.map((m) => [m.id, m]));
   const providerMap = new Map(providers.map((p) => [p.id, p]));
@@ -793,7 +866,24 @@ export function loadGraph(includeHistorical = false): Graph {
     if (!sourcesByAvail.has(availabilityId)) sourcesByAvail.set(availabilityId, []);
     sourcesByAvail.get(availabilityId)!.push(s);
   }
-  return { models, modelMap, providerMap, availByModel, hcByModel, sourcesByAvail };
+  const claimEvidenceByAvail = new Map<string, AvailabilityClaimEvidence[]>();
+  for (const row of claimEvidenceRows) {
+    const evidence = rowToClaimEvidence(row as SqlRow);
+    if (!evidence) continue;
+    if (!claimEvidenceByAvail.has(evidence.availabilityId)) {
+      claimEvidenceByAvail.set(evidence.availabilityId, []);
+    }
+    claimEvidenceByAvail.get(evidence.availabilityId)!.push(evidence);
+  }
+  return {
+    models,
+    modelMap,
+    providerMap,
+    availByModel,
+    hcByModel,
+    sourcesByAvail,
+    claimEvidenceByAvail,
+  };
 }
 
 function enrichModel(m: Model, g: Graph): ModelView {
@@ -802,11 +892,13 @@ function enrichModel(m: Model, g: Graph): ModelView {
     .map((a) => {
       const provider = g.providerMap.get(a.providerId);
       if (!provider) return null;
+      const claimEvidence = g.claimEvidenceByAvail.get(a.id) ?? [];
       return {
         availability: a,
         provider,
-        freshness: classifyFreshness(a),
+        freshness: routeFreshnessWithClaims(a, claimEvidence),
         sources: g.sourcesByAvail.get(a.id) ?? [],
+        claimEvidence,
       } as ModelFreeRoute;
     })
     .filter((r): r is ModelFreeRoute => r !== null);
