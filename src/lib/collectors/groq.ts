@@ -1,4 +1,9 @@
-import type { AccessType, AvailabilityStatus, VerificationConfidence, CollectionMode } from "../types";
+import type {
+  AccessType,
+  AvailabilityStatus,
+  ClaimEvidenceObservation,
+  VerificationConfidence,
+} from "../types";
 import {
   type FreeClassification,
   type NormalizedModel,
@@ -20,13 +25,17 @@ import type { Collector, RawModelListing, RawPricing, NormalizedAvailability } f
 //      per-model free-tier rate limits (RPM / TPM / RPD). The catalog API and
 //      the pricing page never tell us this.
 //
-//   CONFIRMED FREE = model present in (1) with active=true AND present in (2).
+//   CONFIRMED FREE = exact model ID is active in (1) AND included in (2), with
+//                    both separately recorded observations still fresh.
 //   UNKNOWN        = present in (1) but absent from (2) — NEVER claimed free OR
 //                    paid (absence from the free list is NOT proof of paid).
 //   STALE/REMOVED  = present in (2) but absent/inactive in (1) — not emitted.
 //   PAID           = only with explicit authoritative evidence (e.g. the docs
 //                    list it as a paid/Developer-tier model, or it is absent
 //                    from the free list with a known paid price).
+//
+// These observations do not prove account-specific eligibility, inference
+// success, or payment requirements; those must not be inferred from a listing.
 //
 // A BUNDLED, FROZEN snapshot (GROQ_FREE_TIER + GROQ_CATALOG_SNAPSHOT) remains
 // available for read-only dry runs. A normal run requires live discovery and
@@ -39,11 +48,13 @@ import type { Collector, RawModelListing, RawPricing, NormalizedAvailability } f
 
 export const GROQ_PROVIDER_ID = "groq";
 export const GROQ_API_BASE = "https://api.groq.com/openai/v1";
+export const GROQ_CATALOG_API_URL = `${GROQ_API_BASE}/models`;
 export const GROQ_MODELS_URL = "https://console.groq.com/docs/models";
 export const GROQ_PRICING_URL = "https://groq.com/pricing";
 export const GROQ_RATELIMITS_URL = "https://console.groq.com/docs/rate-limits";
 
 export const GROQ_SOURCE_MODELS_ID = "src-groq-models";
+export const GROQ_SOURCE_CATALOG_API_ID = "src-groq-models-api";
 export const GROQ_SOURCE_PRICING_ID = "src-groq-pricing";
 export const GROQ_SOURCE_RATELIMITS_ID = "src-groq-rate-limits";
 
@@ -51,6 +62,9 @@ export const GROQ_SOURCE_RATELIMITS_ID = "src-groq-rate-limits";
 export const GROQ_SOURCE_MODELS_URL = GROQ_MODELS_URL;
 export const GROQ_SOURCE_PRICING_URL = GROQ_PRICING_URL;
 export const GROQ_SOURCE_RATELIMITS_URL = GROQ_RATELIMITS_URL;
+
+/** Live Groq source observations expire after six hours. */
+export const GROQ_CLAIM_TTL_MS = 6 * 60 * 60 * 1000;
 
 export const GROQ_SNAPSHOT_DATE = "2026-08-20";
 
@@ -241,9 +255,9 @@ export function normalizeGroqModel(raw: GroqModel, providerId: string = GROQ_PRO
       accessType: "direct_api",
       reason:
         "Free tier via Groq (direct provider access, OpenAI-compatible API). " +
-        "Input and output tokens are free of charge on Groq's free tier — no credit card required. " +
+        "This model is listed in Groq's official Free Plan table; the listing does not establish " +
+        "account-specific eligibility or payment requirements. " +
         `${limitNote} ` +
-        "The free tier is for development/prototyping; production workloads require a paid plan. " +
         `Snapshot transcribed from Groq's official docs (${GROQ_SNAPSHOT_DATE}); free-tier models/limits shift — verify at ${GROQ_PRICING_URL}.`,
     };
   }
@@ -293,7 +307,7 @@ export function normalizeGroqModel(raw: GroqModel, providerId: string = GROQ_PRO
       monthlyLimit: null,
       requiresApiKey: true,
       requiresPaymentMethod: false,
-      paymentRequirementKnown: true,
+      paymentRequirementKnown: false,
       requiresSignup: true,
       expiresAt: null,
       sourceUrl: GROQ_PRICING_URL,
@@ -334,6 +348,52 @@ export interface GroqFreePlanEntry {
   contextWindow?: number | null;
   confidence: VerificationConfidence;
   status: "free" | "paid" | "unknown";
+}
+
+/** Exact-ID evidence kept separate for catalog state and Free Plan inclusion. */
+export function getGroqClaimEvidence(
+  modelId: string,
+  catalogModel?: GroqCatalogModel,
+  freePlanEntry?: GroqFreePlanEntry,
+): ClaimEvidenceObservation[] {
+  const exactCatalogModel =
+    catalogModel && externalIdOf(catalogModel.id) === modelId ? catalogModel : undefined;
+  const exactFreePlanEntry = freePlanEntry?.id === modelId ? freePlanEntry : undefined;
+
+  return [
+    {
+      claimKey: "catalog_listing",
+      value: {
+        exactModelId: modelId,
+        listed: exactCatalogModel !== undefined,
+        active: exactCatalogModel !== undefined && exactCatalogModel.active !== false,
+      },
+      freshnessTtlMs: GROQ_CLAIM_TTL_MS,
+      sourceId: GROQ_SOURCE_CATALOG_API_ID,
+      sourceUrl: GROQ_CATALOG_API_URL,
+      sourceTitle: "Groq — Models API",
+      confidence: "verified",
+    },
+    {
+      claimKey: "free_plan_inclusion",
+      value: {
+        exactModelId: modelId,
+        included: exactFreePlanEntry?.status === "free",
+        rateLimits: exactFreePlanEntry
+          ? {
+              rpm: exactFreePlanEntry.rpm,
+              tpm: exactFreePlanEntry.tpm,
+              rpd: exactFreePlanEntry.rpd,
+            }
+          : null,
+      },
+      freshnessTtlMs: GROQ_CLAIM_TTL_MS,
+      sourceId: GROQ_SOURCE_RATELIMITS_ID,
+      sourceUrl: GROQ_SOURCE_RATELIMITS_URL,
+      sourceTitle: "Groq — Rate limits (Free Plan)",
+      confidence: "verified",
+    },
+  ];
 }
 
 export interface GroqFreePlanParseResult {
@@ -550,12 +610,26 @@ export async function fetchGroqCatalogJson(
   fetchImpl: typeof fetch = fetch,
 ): Promise<GroqCatalogResult> {
   try {
-    const res = await fetchImpl(`${GROQ_API_BASE}/models`, {
+    const res = await fetchImpl(GROQ_CATALOG_API_URL, {
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     });
     if (!res.ok) return { status: "error", models: [], error: `catalog HTTP ${res.status}` };
-    const json = (await res.json()) as { data?: GroqCatalogModel[] };
-    const models = (json.data ?? []).map((m) => ({
+    const json = (await res.json()) as { data?: unknown };
+    if (!json || !Array.isArray(json.data) || json.data.length === 0) {
+      return { status: "error", models: [], error: "catalog response was empty or malformed" };
+    }
+    if (
+      json.data.some(
+        (model) =>
+          !model ||
+          typeof model !== "object" ||
+          typeof (model as { id?: unknown }).id !== "string" ||
+          !(model as { id: string }).id.trim(),
+      )
+    ) {
+      return { status: "error", models: [], error: "catalog response contains a malformed model ID" };
+    }
+    const models = (json.data as GroqCatalogModel[]).map((m) => ({
       id: m.id,
       object: m.object,
       created: m.created,
@@ -613,9 +687,13 @@ export class GroqCollector {
     this.live = false;
     this.catalog = [];
     this.freePlan = [];
+    this.freePlanConfidence = "likely";
   }
 
   async prepareLive(apiKey: string, fetchImpl: typeof fetch = fetch): Promise<{ status: "ok" | "error"; error?: string }> {
+    // A failed refresh must not leave a previous live snapshot available to
+    // callers as though it had just been verified.
+    this.resetToFrozen();
     const [catRes, docRes] = await Promise.all([
       fetchGroqCatalogJson(apiKey, fetchImpl),
       fetchGroqFreePlanHtml(fetchImpl),
@@ -635,6 +713,13 @@ export class GroqCollector {
     this.freePlanConfidence = "verified";
     this.live = true;
     return { status: "ok" };
+  }
+
+  /** Current exact-ID evidence from the successfully loaded live sources. */
+  getClaimEvidence(modelId: string): ClaimEvidenceObservation[] {
+    const catalogModel = this.catalog.find((model) => externalIdOf(model.id) === modelId);
+    const freePlanEntry = this.freePlan.find((entry) => entry.id === modelId);
+    return getGroqClaimEvidence(modelId, catalogModel, freePlanEntry);
   }
 
   /** Models to process: live catalog (active only) when keyed, else frozen snapshot. */
@@ -666,8 +751,11 @@ export class GroqCollector {
     reason: string;
   } {
     if (this.live) {
+      const catalogModel = this.catalog.find(
+        (model) => externalIdOf(model.id) === externalId && model.active !== false,
+      );
       const fp = this.freePlan.find((e) => e.id === externalId);
-      if (fp && fp.status === "free") {
+      if (catalogModel && fp && fp.status === "free") {
         return {
           isFree: true,
           pricingClass: "free_tier",
@@ -677,12 +765,12 @@ export class GroqCollector {
           rpd: fp.rpd,
           contextWindow: fp.contextWindow ?? null,
           reason:
-            "Free tier via Groq (direct provider access). Confirmed by intersecting the live /v1/models catalog " +
-            "with Groq's official Free Plan rate-limits table. Requires an API key but NO payment method. " +
-            "Production workloads require a paid plan. Verify at " + GROQ_RATELIMITS_URL + ".",
+            "This exact model ID is listed in Groq's live catalog and its official Free Plan rate-limits table. " +
+            "These listings do not test inference, confirm access for a particular account, or establish payment requirements. " +
+            "Verify current plan and pricing details at " + GROQ_RATELIMITS_URL + ".",
         };
       }
-      if (fp && fp.status === "paid") {
+      if (catalogModel && fp && fp.status === "paid") {
         return {
           isFree: false,
           pricingClass: "paid",
@@ -752,9 +840,9 @@ export class GroqCollector {
       contextWindow: entry.contextWindow,
       reason:
         "Free tier via Groq (direct provider access, OpenAI-compatible API). " +
-        "Input and output tokens are free of charge on Groq's free tier — no credit card required. " +
+        "This model is listed in Groq's official Free Plan table; the listing does not establish " +
+        "account-specific eligibility or payment requirements. " +
         `${limitNote} ` +
-        "The free tier is for development/prototyping; production workloads require a paid plan. " +
         `Snapshot transcribed from Groq's official docs (${GROQ_SNAPSHOT_DATE}); free-tier models/limits shift — verify at ${GROQ_PRICING_URL}.`,
     };
   }
@@ -819,7 +907,7 @@ export class GroqCollector {
           monthlyLimit: null,
           requiresApiKey: true,
           requiresPaymentMethod: false,
-          paymentRequirementKnown: true,
+          paymentRequirementKnown: false,
           requiresSignup: true,
           expiresAt: null,
           sourceUrl: GROQ_RATELIMITS_URL,
@@ -878,7 +966,7 @@ export class GroqCollector {
       status: raw.status ?? "available",
       confidence: d.confidence,
       requiresPaymentMethod: raw.requiresPaymentMethod ?? false,
-      paymentRequirementKnown: true,
+      paymentRequirementKnown: false,
       requiresApiKey: raw.requiresApiKey ?? true,
       requiresSignup: raw.requiresSignup ?? true,
       pricePerMillionIn: raw.pricePerMillionIn ?? null,

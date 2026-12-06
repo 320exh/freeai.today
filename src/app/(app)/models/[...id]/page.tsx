@@ -69,7 +69,8 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
   // Enriched per-route intelligence (quality score + evidence-based explanation).
   const routeMap = new Map(buildFreeAccessRoutes().map((r) => [r.routeId, r]));
 
-  const verificationHistory = m.routes.flatMap((r) => getVerificationHistory(r.availability.id));
+  const historyRoutes = [...m.routes, ...m.withheldRoutes];
+  const verificationHistory = historyRoutes.flatMap((r) => getVerificationHistory(r.availability.id));
 
   return (
     <div className="flex flex-col gap-10">
@@ -185,6 +186,13 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                         </div>
                         <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1.5">
                           <AccessBadge type={a.accessType} />
+                          <StatusPill
+                            status={a.status}
+                            providerId={a.providerId}
+                            dataOrigin={a.dataOrigin}
+                            collectionMode={a.collectionMode}
+                            freshness={freshness}
+                          />
                           <FreshnessBadge tier={freshness} />
                           <ConfidenceBadge
                             conf={a.verificationConfidence}
@@ -235,22 +243,52 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                 : {};
                             const exactModelId =
                               typeof value.exactModelId === "string" ? value.exactModelId : a.modelId;
+                            const exactModelLabel = p.id === "openrouter"
+                              ? "Exact OpenRouter model ID"
+                              : "Exact provider model ID";
                             const reportedPrices =
                               value.reportedPrices && typeof value.reportedPrices === "object"
                                 ? JSON.stringify(value.reportedPrices)
                                 : null;
+                            const rateLimits =
+                              value.rateLimits && typeof value.rateLimits === "object"
+                                ? (value.rateLimits as Record<string, unknown>)
+                                : null;
+                            const claimLabel =
+                              observation.claimKey === "catalog_listing"
+                                ? "Catalog listing"
+                                : observation.claimKey === "free_plan_inclusion"
+                                  ? "Free Plan inclusion"
+                                  : "Published pricing";
                             return (
                               <li key={observation.claimKey} className="flex flex-col gap-0.5">
                                 <div className="font-medium">
-                                  {observation.claimKey === "catalog_listing" ? "Catalog listing" : "Published pricing"}
-                                  {" · "}
+                                  {claimLabel} ·{" "}
                                   {observation.freshness === "current" ? "current" : "expired"}
                                 </div>
                                 <div>
-                                  Exact OpenRouter model ID: <span className="mono break-all">{exactModelId}</span>
+                                  {exactModelLabel}: <span className="mono break-all">{exactModelId}</span>
                                   {observation.claimKey === "catalog_listing" &&
-                                    ` · ${value.listed === true ? "listed" : "not listed"}`}
+                                    ` · ${value.active === true
+                                      ? "active"
+                                      : value.active === false
+                                        ? "inactive"
+                                        : value.listed === true
+                                          ? "listed"
+                                          : "not listed"}`}
+                                  {observation.claimKey === "free_plan_inclusion" &&
+                                    ` · ${value.included === true ? "included" : "not included"}`}
                                 </div>
+                                {observation.claimKey === "free_plan_inclusion" && rateLimits && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    Published limits:{" "}
+                                    {[
+                                      rateLimits.rpm != null ? `${rateLimits.rpm} RPM` : null,
+                                      rateLimits.tpm != null ? `${rateLimits.tpm} TPM` : null,
+                                      rateLimits.rpd != null ? `${rateLimits.rpd} RPD` : null,
+                                    ].filter(Boolean).join(" · ") || "not specified"}
+                                  </div>
+                                )}
                                 {observation.claimKey === "pricing" && (
                                   <div className="text-[var(--fg-dim)]">
                                     Classification: {typeof value.classification === "string" ? value.classification : "unknown"}
@@ -271,8 +309,9 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                           })}
                         </ul>
                         <p className="text-[11.5px] leading-relaxed">
-                          Catalog listing and published pricing do not establish inference success, uptime, quota,
-                          account-specific eligibility, or billing state. Usage limits were not checked.
+                          Catalog and plan/pricing observations do not establish inference success, uptime,
+                          account-specific eligibility, payment requirements, or billing state. Published limits
+                          may not match account-specific limits.
                         </p>
                       </div>
                     )}
@@ -333,6 +372,55 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           </ol>
         )}
       </section>
+
+      {m.withheldRoutes.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <SectionHead
+            title="Free access not confirmed"
+            count={m.withheldRoutes.length}
+            desc="A complete Groq refresh no longer supports these as current free routes. Unknown does not mean paid or unavailable."
+          />
+          <ul className="sheet ruled overflow-hidden">
+            {m.withheldRoutes.map(({ availability: a, provider: p, claimEvidence }) => (
+              <li key={a.id} className="px-4 sm:px-5 py-4 flex flex-col gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <StatusPill status="unknown" providerId={p.id} />
+                  <span className="font-semibold">{p.name}</span>
+                  <span className="mono text-[12px] break-all">{a.modelId}</span>
+                </div>
+                <p className="text-[12.5px] text-[var(--fg-dim)]">
+                  {a.verificationNotes ?? "Current free access could not be confirmed."}
+                </p>
+                <ul className="flex flex-col gap-1 text-[12px]">
+                  {claimEvidence.map((observation: AvailabilityClaimEvidence) => {
+                    const value =
+                      observation.value && typeof observation.value === "object"
+                        ? (observation.value as Record<string, unknown>)
+                        : {};
+                    const claimLabel = observation.claimKey === "catalog_listing"
+                      ? "Catalog listing"
+                      : observation.claimKey === "free_plan_inclusion"
+                        ? "Free Plan inclusion"
+                        : observation.claimKey;
+                    const claimValue = observation.claimKey === "catalog_listing"
+                      ? value.active === true ? "active" : value.listed === true ? "inactive" : "not listed"
+                      : value.included === true ? "included" : "not included";
+                    return (
+                      <li key={observation.claimKey}>
+                        {claimLabel}: {claimValue} · {observation.freshness === "current" ? "current observation" : "expired observation"}
+                        {" · "}
+                        <a href={observation.sourceUrl} target="_blank" rel="noreferrer" className="link">
+                          {observation.sourceTitle ?? observation.sourceUrl}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {crossProvider.length > 0 && (
         <section className="flex flex-col gap-3">

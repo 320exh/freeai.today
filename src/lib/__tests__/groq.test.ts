@@ -3,6 +3,8 @@ import {
   GroqCollector,
   GROQ_FREE_TIER,
   GROQ_CATALOG_SNAPSHOT,
+  GROQ_CLAIM_TTL_MS,
+  getGroqClaimEvidence,
   normalizeGroqModel,
   GROQ_PROVIDER_ID,
   parseGroqFreePlanHtml,
@@ -16,6 +18,8 @@ import { DbCollectorSink } from "@/lib/collectors/dbSink";
 import { getDb, resetDb } from "@/lib/db";
 import type { CollectorSink, NormalizedAvailability } from "@/lib/collectors/types";
 import { runGroqCollector } from "@/lib/collectors/run";
+import type { FetchLike } from "@/lib/collectors/openrouter";
+import { getModelViews } from "@/lib/queries";
 
 class MemorySink implements CollectorSink {
   availabilities: NormalizedAvailability[] = [];
@@ -27,6 +31,34 @@ class MemorySink implements CollectorSink {
 }
 
 const FREE_IDS = Object.entries(GROQ_FREE_TIER).filter(([, v]) => v.free).map(([k]) => k);
+
+function groqRunFetch(catalog: unknown, html: string): FetchLike {
+  return vi.fn((url: string) => {
+    if (url.includes("/models")) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => catalog,
+        text: async () => "",
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({}),
+      text: async () => html,
+    });
+  }) as unknown as FetchLike;
+}
+
+function groqFreePlanHtml(modelId: string): string {
+  return `<table>
+    <tr><th>MODEL ID</th><th>RPM</th><th>RPD</th><th>TPM</th></tr>
+    <tr><td>${modelId}</td><td>30</td><td>1000</td><td>8000</td></tr>
+  </table>`;
+}
 
 describe("Groq collector — bundled snapshot normalization", () => {
   it("normalizes every bundled free model as free with $0 pricing and published limits", () => {
@@ -40,7 +72,7 @@ describe("Groq collector — bundled snapshot normalization", () => {
       expect(availability!.outputPricePerMillion).toBe(0);
       expect(availability!.accessType).toBe("direct_api");
       expect(availability!.requiresPaymentMethod).toBe(false);
-      expect(availability!.paymentRequirementKnown).toBe(true);
+      expect(availability!.paymentRequirementKnown).toBe(false);
       // Groq publishes per-model rate limits — at least one must be captured (not
       // all null). Some models (e.g. Maverick) do not have a separately published
       // TPM, which is fine; the test asserts the limit is genuinely documented, not invented.
@@ -335,13 +367,13 @@ describe("Groq snapshot correctness (regression)", () => {
     expect(free.pricingClass).toBe("free_tier");
   });
 
-  it("keeps every claimed-free model at $0 with no payment method required", () => {
+  it("keeps every claimed-free model at $0 without asserting payment requirements", () => {
     for (const id of FREE_IDS) {
       const a = normalizeGroqModel({ name: id }).availability!;
       expect(a.inputPricePerMillion).toBe(0);
       expect(a.outputPricePerMillion).toBe(0);
       expect(a.requiresPaymentMethod).toBe(false);
-      expect(a.paymentRequirementKnown).toBe(true);
+      expect(a.paymentRequirementKnown).toBe(false);
     }
   });
 
@@ -437,6 +469,14 @@ describe("parseGroqFreePlanHtml", () => {
     expect(e.tpm).toBe(500000);
     expect(e.rpd).toBe(2000000);
   });
+
+  it("parses the current Qwen Free Plan model ID without carrying the old ID forward", () => {
+    const html = groqFreePlanHtml("qwen/qwen3.8-27b");
+    const res = parseGroqFreePlanHtml(html);
+    expect(res.status).toBe("parsed");
+    expect(res.entries.map((entry) => entry.id)).toEqual(["qwen/qwen3.8-27b"]);
+    expect(res.entries.some((entry) => entry.id === "qwen/qwen3.6-27b")).toBe(false);
+  });
 });
 
 describe("fetchGroqCatalogJson", () => {
@@ -459,6 +499,24 @@ describe("fetchGroqCatalogJson", () => {
     expect(res.status).toBe("error");
     expect(res.models).toHaveLength(0);
     expect(res.error).toContain("401");
+  });
+
+  it("rejects empty and malformed catalog payloads instead of treating them as removals", async () => {
+    const emptyFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [] }),
+    }) as unknown as typeof fetch;
+    const malformedFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ name: "missing-id" }] }),
+    }) as unknown as typeof fetch;
+
+    const empty = await fetchGroqCatalogJson("key", emptyFetch);
+    const malformed = await fetchGroqCatalogJson("key", malformedFetch);
+    expect(empty.status).toBe("error");
+    expect(empty.error).toMatch(/empty or malformed/i);
+    expect(malformed.status).toBe("error");
+    expect(malformed.error).toMatch(/malformed model ID/i);
   });
 });
 
@@ -508,6 +566,22 @@ describe("GroqCollector hybrid classification (live mode)", () => {
     expect(free.pricingClass).toBe("unknown");
   });
 
+  it("does not confirm Free Plan inclusion without an active exact-ID catalog entry", () => {
+    const freePlanOnly = new GroqCollector();
+    freePlanOnly.setState(
+      [],
+      [{ id: "openai/gpt-oss-20b", rpm: 30, tpm: 8000, rpd: 1000, status: "free", confidence: "verified" }],
+    );
+    expect(freePlanOnly.normalizeRecord({ name: "openai/gpt-oss-20b" }).free.pricingClass).toBe("unknown");
+
+    const inactive = new GroqCollector();
+    inactive.setState(
+      [{ id: "openai/gpt-oss-20b", active: false }],
+      [{ id: "openai/gpt-oss-20b", rpm: 30, tpm: 8000, rpd: 1000, status: "free", confidence: "verified" }],
+    );
+    expect(inactive.normalizeRecord({ name: "openai/gpt-oss-20b" }).free.pricingClass).toBe("unknown");
+  });
+
   it("treats an inactive catalog model as stale/removed (not emitted)", () => {
     const c = new GroqCollector();
     c.setState(
@@ -539,6 +613,38 @@ describe("GroqCollector hybrid classification (live mode)", () => {
     );
     expect(c.normalizeRecord({ name: "qwen/qwen3-32b" }).isFree).toBe(false);
     expect(c.normalizeRecord({ name: "qwen/qwen3.6-27b" }).isFree).toBe(true);
+  });
+
+  it("records exact-ID catalog and Free Plan observations as separate expiring claims", () => {
+    const evidence = getGroqClaimEvidence(
+      "openai/gpt-oss-20b",
+      { id: "openai/gpt-oss-20b", active: true },
+      { id: "openai/gpt-oss-20b", rpm: 30, tpm: 8000, rpd: 1000, status: "free", confidence: "verified" },
+    );
+    expect(evidence.map((entry) => entry.claimKey)).toEqual(["catalog_listing", "free_plan_inclusion"]);
+    expect(evidence.every((entry) => entry.freshnessTtlMs === GROQ_CLAIM_TTL_MS)).toBe(true);
+    expect(evidence[0]).toMatchObject({
+      sourceId: "src-groq-models-api",
+      sourceUrl: "https://api.groq.com/openai/v1/models",
+      value: { exactModelId: "openai/gpt-oss-20b", listed: true, active: true },
+    });
+    expect(evidence[1]).toMatchObject({
+      sourceId: "src-groq-rate-limits",
+      sourceUrl: "https://console.groq.com/docs/rate-limits",
+      value: {
+        exactModelId: "openai/gpt-oss-20b",
+        included: true,
+        rateLimits: { rpm: 30, tpm: 8000, rpd: 1000 },
+      },
+    });
+
+    const mismatch = getGroqClaimEvidence(
+      "openai/gpt-oss-20b",
+      { id: "openai/gpt-oss-20b-v2", active: true },
+      { id: "openai/gpt-oss-20b-v2", rpm: 30, tpm: 8000, rpd: 1000, status: "free", confidence: "verified" },
+    );
+    expect(mismatch[0].value).toMatchObject({ exactModelId: "openai/gpt-oss-20b", listed: false });
+    expect(mismatch[1].value).toMatchObject({ exactModelId: "openai/gpt-oss-20b", included: false });
   });
 
   it("discover() returns live catalog listings when keyed, frozen snapshot otherwise", async () => {
@@ -784,5 +890,286 @@ describe("GroqCollector.prepareLive — failure safety (no empty live set)", () 
     const live = c.normalizeRecord({ name: "openai/gpt-oss-20b" });
     expect(live.isFree).toBe(true);
     expect(live.availability!.confidence).toBe("verified"); // upgraded on successful parse
+  });
+
+  it("clears a previously loaded live snapshot when the next refresh fails", async () => {
+    const c = new GroqCollector();
+    const initial = makeFetch(
+      { data: [{ id: "openai/gpt-oss-20b", active: true }] },
+      REAL_STRUCTURE_HTML,
+    );
+    expect((await c.prepareLive("key", initial)).status).toBe("ok");
+    expect(c.isLive()).toBe(true);
+
+    const failure = makeFetch({}, REAL_STRUCTURE_HTML, false, true);
+    expect((await c.prepareLive("key", failure)).status).toBe("error");
+    expect(c.isLive()).toBe(false);
+    expect(c.getCatalogModels()).toHaveLength(GROQ_CATALOG_SNAPSHOT.length);
+  });
+});
+
+describe("Groq persisted evidence refresh", () => {
+  beforeEach(() => resetDb());
+
+  it("persists fresh exact-ID catalog and Free Plan claims, then leaves them unchanged on failed refresh", async () => {
+    const availabilityId = "openai/gpt-oss-20b__groq";
+    const observedAt = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    const initial = await runGroqCollector({
+      apiKey: "test-key",
+      now: observedAt,
+      fetchImpl: groqRunFetch(
+        { data: [{ id: "openai/gpt-oss-20b", active: true, context_window: 131072 }] },
+        groqFreePlanHtml("openai/gpt-oss-20b"),
+      ),
+    });
+    expect(initial.status).toBe("success");
+
+    const db = getDb();
+    const evidenceRows = db
+      .prepare(
+        `SELECT claim_key, value_json, source_id, source_url, observed_at, freshness_ttl_ms
+           FROM availability_claim_evidence
+          WHERE availability_id = ?
+          ORDER BY claim_key`,
+      )
+      .all(availabilityId) as {
+      claim_key: string;
+      value_json: string;
+      source_id: string;
+      source_url: string;
+      observed_at: string;
+      freshness_ttl_ms: number;
+    }[];
+    expect(evidenceRows.map((row) => row.claim_key)).toEqual(["catalog_listing", "free_plan_inclusion"]);
+    expect(evidenceRows.every((row) => row.observed_at === observedAt.toISOString())).toBe(true);
+    expect(evidenceRows.every((row) => row.freshness_ttl_ms === GROQ_CLAIM_TTL_MS)).toBe(true);
+    expect(evidenceRows[0]).toMatchObject({
+      source_id: "src-groq-models-api",
+      source_url: "https://api.groq.com/openai/v1/models",
+    });
+    expect(JSON.parse(evidenceRows[0].value_json)).toEqual({
+      exactModelId: "openai/gpt-oss-20b",
+      listed: true,
+      active: true,
+    });
+    expect(evidenceRows[1]).toMatchObject({
+      source_id: "src-groq-rate-limits",
+      source_url: "https://console.groq.com/docs/rate-limits",
+    });
+    expect(JSON.parse(evidenceRows[1].value_json)).toEqual({
+      exactModelId: "openai/gpt-oss-20b",
+      included: true,
+      rateLimits: { rpm: 30, tpm: 8000, rpd: 1000 },
+    });
+    expect(
+      db.prepare("SELECT url, source_type FROM sources WHERE id = ?").get("src-groq-models-api"),
+    ).toEqual({
+      url: "https://api.groq.com/openai/v1/models",
+      source_type: "official_api",
+    });
+    expect(
+      db.prepare("SELECT payment_requirement_known FROM availability WHERE id = ?").get(availabilityId),
+    ).toEqual({ payment_requirement_known: 0 });
+
+    const view = getModelViews().find((model) => model.id === "openai/gpt-oss-20b");
+    const route = view?.routes.find((entry) => entry.availability.providerId === GROQ_PROVIDER_ID);
+    expect(route?.claimEvidence.every((entry) => entry.freshness === "stale")).toBe(true);
+    expect(view?.bestFreshness).toBe("stale");
+
+    const failed = await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: vi.fn().mockRejectedValue(new Error("mock upstream failure")) as unknown as FetchLike,
+    });
+    expect(failed.status).toBe("failed");
+    const after = db
+      .prepare(
+        `SELECT claim_key, value_json, observed_at
+           FROM availability_claim_evidence
+          WHERE availability_id = ?
+          ORDER BY claim_key`,
+      )
+      .all(availabilityId);
+    expect(after).toEqual(
+      evidenceRows.map(({ claim_key, value_json, observed_at }) => ({ claim_key, value_json, observed_at })),
+    );
+    const routeRow = db
+      .prepare("SELECT status, is_active FROM availability WHERE id = ?")
+      .get(availabilityId) as { status: string; is_active: number };
+    expect(routeRow).toEqual({ status: "available", is_active: 1 });
+  });
+
+  it("withholds a route as unknown when its Free Plan row disappears, without asserting it is paid", async () => {
+    const availabilityId = "openai/gpt-oss-20b__groq";
+    const catalog = { data: [{ id: "openai/gpt-oss-20b", active: true }] };
+    await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(catalog, groqFreePlanHtml("openai/gpt-oss-20b")),
+    });
+    const freshRoute = getModelViews()
+      .find((model) => model.id === "openai/gpt-oss-20b")
+      ?.routes.find((entry) => entry.availability.providerId === GROQ_PROVIDER_ID);
+    expect(freshRoute?.freshness).toBe("likely");
+    expect(freshRoute?.claimEvidence.every((entry) => entry.freshness === "current")).toBe(true);
+
+    const report = await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(catalog, groqFreePlanHtml("some-other-model")),
+    });
+    expect(report.freeRoutesRemoved).toBe(1);
+
+    const db = getDb();
+    const route = db
+      .prepare("SELECT status, is_active, verification_notes FROM availability WHERE id = ?")
+      .get(availabilityId) as { status: string; is_active: number; verification_notes: string };
+    expect(route.status).toBe("unknown");
+    expect(route.is_active).toBe(0);
+    expect(route.verification_notes).toMatch(/not classified as paid or unavailable/i);
+
+    const claims = db
+      .prepare(
+        "SELECT claim_key, value_json FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+      )
+      .all(availabilityId) as { claim_key: string; value_json: string }[];
+    expect(JSON.parse(claims[0].value_json)).toMatchObject({
+      exactModelId: "openai/gpt-oss-20b",
+      listed: true,
+      active: true,
+    });
+    expect(JSON.parse(claims[1].value_json)).toMatchObject({
+      exactModelId: "openai/gpt-oss-20b",
+      included: false,
+    });
+    const evidenceHistory = db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM availability_claim_evidence_history WHERE availability_id = ?",
+      )
+      .get(availabilityId) as { count: number };
+    expect(evidenceHistory.count).toBeGreaterThanOrEqual(3);
+  });
+
+  it("withholds the old exact ID without carrying evidence forward or erasing human attestations", async () => {
+    const oldId = "author/model-v1";
+    const newId = "author/model-v2";
+    const oldAvailabilityId = `${oldId}__groq`;
+    const newAvailabilityId = `${newId}__groq`;
+    await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(
+        { data: [{ id: oldId, active: true }] },
+        groqFreePlanHtml(oldId),
+      ),
+    });
+
+    const db = getDb();
+    db.prepare(
+      `UPDATE availability
+          SET data_origin='production', verification_method='manual',
+              verification_confidence='verified', verified_by='human-reviewer'
+        WHERE id=?`,
+    ).run(oldAvailabilityId);
+
+    const changed = await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(
+        { data: [{ id: newId, active: true }] },
+        groqFreePlanHtml(newId),
+      ),
+    });
+    expect(changed.freeRoutesAdded).toBe(1);
+
+    const oldRoute = db
+      .prepare("SELECT status, is_active, data_origin, verification_method, verification_confidence, verified_by FROM availability WHERE id=?")
+      .get(oldAvailabilityId) as {
+      status: string;
+      is_active: number;
+      data_origin: string;
+      verification_method: string;
+      verification_confidence: string;
+      verified_by: string;
+    };
+    expect(oldRoute).toMatchObject({
+      status: "unknown",
+      is_active: 0,
+      data_origin: "production",
+      verification_method: "manual",
+      verification_confidence: "verified",
+      verified_by: "human-reviewer",
+    });
+
+    const newClaims = db
+      .prepare(
+        "SELECT claim_key, value_json FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+      )
+      .all(newAvailabilityId) as { claim_key: string; value_json: string }[];
+    expect(newClaims).toHaveLength(2);
+    expect(newClaims.every((claim) => JSON.parse(claim.value_json).exactModelId === newId)).toBe(true);
+    expect(
+      db
+        .prepare("SELECT COUNT(*) AS count FROM availability_claim_evidence WHERE availability_id = ?")
+        .get(oldAvailabilityId),
+    ).toMatchObject({ count: 2 });
+  });
+
+  it("does not remove existing routes when a Free Plan refresh is partial", async () => {
+    const availabilityId = "openai/gpt-oss-20b__groq";
+    await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(
+        { data: [{ id: "openai/gpt-oss-20b", active: true }] },
+        groqFreePlanHtml("openai/gpt-oss-20b"),
+      ),
+    });
+    const db = getDb();
+    const observedBefore = db
+      .prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'free_plan_inclusion'",
+      )
+      .get(availabilityId) as { observed_at: string };
+
+    const partial = await runGroqCollector({
+      apiKey: "test-key",
+      fetchImpl: groqRunFetch(
+        { data: [] },
+        `<table><tr><th>MODEL ID</th><th>RPM</th><th>RPD</th><th>TPM</th></tr><tr><td>partial</td><td>1</td>`,
+      ),
+    });
+    expect(partial.status).toBe("failed");
+    const route = db
+      .prepare("SELECT status, is_active FROM availability WHERE id = ?")
+      .get(availabilityId);
+    expect(route).toEqual({ status: "available", is_active: 1 });
+    const observedAfter = db
+      .prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'free_plan_inclusion'",
+      )
+      .get(availabilityId) as { observed_at: string };
+    expect(observedAfter.observed_at).toBe(observedBefore.observed_at);
+  });
+
+  it("preserves human verification fields when refreshing current Groq evidence", async () => {
+    const availabilityId = "openai/gpt-oss-20b__groq";
+    const fetchImpl = groqRunFetch(
+      { data: [{ id: "openai/gpt-oss-20b", active: true }] },
+      groqFreePlanHtml("openai/gpt-oss-20b"),
+    );
+    await runGroqCollector({ apiKey: "test-key", fetchImpl });
+    const db = getDb();
+    db.prepare(
+      `UPDATE availability
+          SET data_origin='production', verification_method='manual',
+              verification_confidence='verified', verified_by='human-reviewer'
+        WHERE id=?`,
+    ).run(availabilityId);
+
+    await runGroqCollector({ apiKey: "test-key", fetchImpl });
+    const route = db
+      .prepare("SELECT data_origin, verification_method, verification_confidence, verified_by FROM availability WHERE id=?")
+      .get(availabilityId);
+    expect(route).toEqual({
+      data_origin: "production",
+      verification_method: "manual",
+      verification_confidence: "verified",
+      verified_by: "human-reviewer",
+    });
   });
 });

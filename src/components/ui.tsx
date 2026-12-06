@@ -126,6 +126,25 @@ interface StatusEvidenceContext {
 function statusPresentation(status: AvailabilityStatus, context: StatusEvidenceContext = {}) {
   if (
     status === "available" &&
+    context.providerId === "groq" &&
+    (context.dataOrigin === "live_collector" || context.dataOrigin === "production") &&
+    context.collectionMode === "live"
+  ) {
+    if (!["likely", "live_verified"].includes(context.freshness ?? "")) {
+      return {
+        label: "Last listed",
+        tone: "warn" as Tone,
+        title: "One or both exact-ID observations for Groq catalog activity and Free Plan inclusion are missing, expired, or do not confirm this route. Current free access is unknown.",
+      };
+    }
+    return {
+      label: "Listed",
+      tone: "info" as Tone,
+      title: "This exact model ID is listed in Groq's active catalog and Free Plan table. Inference success, account-specific eligibility, and payment requirements were not checked.",
+    };
+  }
+  if (
+    status === "available" &&
     context.providerId === "openrouter" &&
     context.dataOrigin === "live_collector" &&
     context.collectionMode === "live"
