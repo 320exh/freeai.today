@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { JsonLd } from "@/components/JsonLd";
-import { getModelView, getAllProviders, getProvider, getVerificationHistory, getCrossProviderRoutes, freeRoutePriceLabel } from "@/lib/queries";
+import { getModelView, getAllProviders, getVerificationHistory, getCrossProviderRoutes, freeRoutePriceLabel } from "@/lib/queries";
 import { isIndexableModelView } from "@/lib/seo";
 import { buildDetailSocialMetadata } from "@/lib/social";
 import { buildBreadcrumbList } from "@/lib/structured-data";
@@ -11,7 +11,7 @@ import { AccessBadge, BackLink, Caps, ConfidenceBadge, EmptyState, ExternalLink,
 import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
 import { buildSetupSnippet } from "@/lib/setup-snippets";
-import type { AvailabilityClaimEvidence } from "@/lib/types";
+import type { AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +25,18 @@ function formatEvidenceDate(value: string): string {
   }).format(timestamp)} UTC`;
 }
 
-export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const { id } = await params;
+function modelIdFromSegments(segments: string[]): string | null {
+  try {
+    return segments.map((segment) => decodeURIComponent(segment)).join("/");
+  } catch {
+    return null;
+  }
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string[] }> }): Promise<Metadata> {
+  const { id: segments } = await params;
+  const id = modelIdFromSegments(segments);
+  if (id === null) return { title: "Model not found", robots: { index: false, follow: false } };
   const m = getModelView(id);
   if (!m) return { title: "Model not found", robots: { index: false, follow: false } };
   const title = `Free access to ${m.name}`;
@@ -46,8 +56,10 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   };
 }
 
-export default async function ModelPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function ModelPage({ params }: { params: Promise<{ id: string[] }> }) {
+  const { id: segments } = await params;
+  const id = modelIdFromSegments(segments);
+  if (id === null) notFound();
   const m = getModelView(id);
   if (!m) notFound();
 
@@ -381,7 +393,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       <td className="text-[var(--fg-dim)] min-w-[170px]">{e?.harnessCompatible.length ? e.harnessCompatible.join(", ") : "Unknown"}</td>
                       <td className="text-[var(--fg-dim)]">{e ? (e.geoRestrictionsKnown ? (e.geographicRestrictions.length ? e.geographicRestrictions.join(", ") : "Worldwide") : "Unknown") : "Unknown"}</td>
                       <td>{e ? <FreshnessBadge tier={e.freshness} /> : "—"}</td>
-                      <td><ConfidenceBadge conf={r.verificationConfidence as any} /></td>
+                      <td><ConfidenceBadge conf={r.verificationConfidence as VerificationConfidence} /></td>
                     </tr>
                   );
                 })}
