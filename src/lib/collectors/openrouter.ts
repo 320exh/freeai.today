@@ -1,4 +1,10 @@
-import type { AccessType, AvailabilityStatus, VerificationConfidence, CollectionMode } from "../types";
+import type {
+  AccessType,
+  AvailabilityStatus,
+  VerificationConfidence,
+  CollectionMode,
+  ClaimEvidenceObservation,
+} from "../types";
 
 // ---------------------------------------------------------------------------
 // Official OpenRouter API — single source of truth for this collector.
@@ -48,14 +54,42 @@ export interface OpenRouterPricing {
   prompt?: string;
   completion?: string;
   request?: string;
+  audio?: string;
+  audio_output?: string;
   image?: string;
+  image_output?: string;
   web_search?: string;
   internal_reasoning?: string;
+  input_audio_cache?: string;
   input_cache_read?: string;
   input_cache_write?: string;
+  input_cache_write_1h?: string;
   image_token?: string;
   discount?: number;
-  [key: string]: string | number | undefined;
+  overrides?: OpenRouterPricingOverride[] | null;
+  [key: string]: unknown;
+}
+
+export interface OpenRouterPricingOverride {
+  prompt?: string;
+  completion?: string;
+  request?: string;
+  audio?: string;
+  audio_output?: string;
+  image?: string;
+  image_output?: string;
+  web_search?: string;
+  internal_reasoning?: string;
+  input_audio_cache?: string;
+  input_cache_read?: string;
+  input_cache_write?: string;
+  input_cache_write_1h?: string;
+  image_token?: string;
+  min_prompt_tokens?: number;
+  utc_start?: number;
+  utc_end?: number;
+  utc_days?: string[];
+  [key: string]: unknown;
 }
 
 export interface OpenRouterArchitecture {
@@ -100,6 +134,40 @@ export interface OpenRouterCatalogResponse {
   data: OpenRouterModel[];
 }
 
+/** Public catalog observations expire after six hours. */
+export const OPENROUTER_CLAIM_TTL_MS = 6 * 60 * 60 * 1000;
+
+/** Exact provider-ID evidence for catalog presence and published prices only. */
+export function getOpenRouterClaimEvidence(
+  raw: OpenRouterModel,
+  pricingClass?: FreeClassification["pricingClass"],
+): ClaimEvidenceObservation[] {
+  return [
+    {
+      claimKey: "catalog_listing",
+      value: { exactModelId: raw.id, listed: true },
+      freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
+    },
+    {
+      claimKey: "pricing",
+      value: {
+        exactModelId: raw.id,
+        reportedPrices: raw.pricing ?? null,
+        classification: pricingClass ?? classifyPricing(raw.pricing).pricingClass,
+      },
+      freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
+    },
+  ];
+}
+
+export function getOpenRouterUnlistedEvidence(modelId: string): ClaimEvidenceObservation {
+  return {
+    claimKey: "catalog_listing",
+    value: { exactModelId: modelId, listed: false },
+    freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Pricing helpers
 // ---------------------------------------------------------------------------
@@ -123,18 +191,9 @@ export function pricePerMillion(priceStr: string | number | undefined | null): n
  *   separate `AccessType`s and OpenRouter's free models here are pure
  *   zero-cost inference.
  *
- *   Free dimensions checked (a missing key is treated as "0"/free):
- *     - prompt            (input token price)
- *     - completion        (output token price)
- *     - request           (per-request price)
- *     - image             (image input price)
- *     - web_search        (per web-search price)
- *     - internal_reasoning(reasoning token price)
- *
- *   If ANY of those is a positive number, the model is PAID and must NOT be
- *   labeled FREE. A `discount` of >= 1 also means free, but the top-level
- *   price strings already reflect the effective (post-discount) price per the
- *   OpenRouter docs, so the string check is sufficient and authoritative.
+ *   Prompt/completion must be present. All reported price dimensions and
+ *   conditional overrides are checked; unknown fields and malformed values
+ *   produce `unknown`, never a free or paid classification.
  *
  * Returns the classification used for both ingestion and the UI "why free".
  */
@@ -146,14 +205,23 @@ export interface FreeClassification {
   reason: string;
 }
 
-const FREE_PRICE_KEYS: (keyof OpenRouterPricing)[] = [
+const FREE_PRICE_KEYS = [
   "prompt",
   "completion",
   "request",
+  "audio",
+  "audio_output",
   "image",
+  "image_output",
+  "image_token",
   "web_search",
   "internal_reasoning",
-];
+  "input_audio_cache",
+  "input_cache_read",
+  "input_cache_write",
+  "input_cache_write_1h",
+] as const;
+const OVERRIDE_CONDITION_KEYS = new Set(["min_prompt_tokens", "utc_start", "utc_end", "utc_days"]);
 
 export function classifyPricing(pricing: OpenRouterPricing | undefined | null): FreeClassification {
   if (!pricing) {
@@ -166,28 +234,104 @@ export function classifyPricing(pricing: OpenRouterPricing | undefined | null): 
   }
 
   const problems: string[] = [];
+  const unknowns: string[] = [];
   let hasPositive = false;
   let hasNegative = false;
-  for (const key of FREE_PRICE_KEYS) {
-    const raw = pricing[key];
-    if (raw == null) continue; // absent dimension is treated as free
-    const n = typeof raw === "number" ? raw : Number(raw);
-    if (!Number.isFinite(n)) {
-      // Non-numeric sentinel (e.g. "-1" encoded as a string that isn't a number).
-      problems.push(`${String(key)}=${raw}`);
-      hasNegative = true;
-      continue;
+  const rawDiscount = pricing.discount;
+  const discount =
+    rawDiscount === undefined
+      ? 0
+      : typeof rawDiscount === "number" &&
+          Number.isFinite(rawDiscount) &&
+          rawDiscount >= 0 &&
+          rawDiscount <= 1
+        ? rawDiscount
+        : null;
+  if (discount === null) unknowns.push("discount is not a finite fraction between 0 and 1");
+
+  for (const key of ["prompt", "completion"] as const) {
+    if (pricing[key] == null) unknowns.push(`required ${key} price is missing`);
+  }
+
+  const inspectPrice = (raw: unknown, key: string, scope: string) => {
+    if (raw === undefined) return;
+    if (
+      raw === null ||
+      (typeof raw !== "string" && typeof raw !== "number") ||
+      (typeof raw === "string" && raw.trim() === "")
+    ) {
+      unknowns.push(`${scope}${key} has an unsupported value`);
+      return;
     }
-    if (n > 0) {
+    const amount = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(amount)) {
+      unknowns.push(`${scope}${key} is not numeric`);
+    } else if (amount < 0) {
+      hasNegative = true;
+      problems.push(`${scope}${key}=${raw} (negative sentinel)`);
+    } else if (amount > 0) {
       hasPositive = true;
-      problems.push(`${String(key)}=${raw}`);
-    } else if (n < 0) {
-      // OpenRouter uses "-1" as a sentinel for routing/meta models whose price is
-      // NOT a per-token amount (e.g. openrouter/auto picks a sub-model dynamically).
-      // A negative price is NOT zero-cost inference and must not be classified free.
-      hasNegative = true;
-      problems.push(`${String(key)}=${raw} (negative sentinel)`);
+      problems.push(`${scope}${key}=${raw}`);
     }
+  };
+
+  for (const [key, raw] of Object.entries(pricing)) {
+    if ((FREE_PRICE_KEYS as readonly string[]).includes(key)) {
+      inspectPrice(raw, key, "");
+    } else if (key !== "discount" && key !== "overrides") {
+      unknowns.push(`unrecognized pricing field '${key}'`);
+    }
+  }
+
+  const rawOverrides = pricing.overrides;
+  if (rawOverrides === null) {
+    unknowns.push("conditional overrides are null instead of an array");
+  } else if (rawOverrides !== undefined) {
+    if (!Array.isArray(rawOverrides)) {
+      unknowns.push("conditional overrides are not an array");
+    } else {
+      rawOverrides.forEach((rawOverride, index) => {
+        const scope = `override[${index}].`;
+        if (!rawOverride || typeof rawOverride !== "object" || Array.isArray(rawOverride)) {
+          unknowns.push(`${scope}entry is not an object`);
+          return;
+        }
+        if (!FREE_PRICE_KEYS.some((key) => rawOverride[key] !== undefined)) {
+          unknowns.push(`${scope}no price dimensions are reported`);
+        }
+        for (const [key, raw] of Object.entries(rawOverride)) {
+          if (!(FREE_PRICE_KEYS as readonly string[]).includes(key) && !OVERRIDE_CONDITION_KEYS.has(key)) {
+            unknowns.push(`unrecognized ${scope}field '${key}'`);
+          } else if (
+            key === "utc_days" &&
+            (!Array.isArray(raw) || !raw.every((day) => typeof day === "string"))
+          ) {
+            unknowns.push(`${scope}utc_days is not an array of strings`);
+          } else if (
+            key !== "utc_days" &&
+            OVERRIDE_CONDITION_KEYS.has(key) &&
+            (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0)
+          ) {
+            unknowns.push(`${scope}${key} is not a non-negative finite number`);
+          }
+        }
+        for (const key of FREE_PRICE_KEYS) inspectPrice(rawOverride[key], key, scope);
+      });
+    }
+  }
+
+  if (hasNegative || unknowns.length > 0) {
+    return {
+      isFree: false,
+      pricingClass: "unknown",
+      accessType: "free_through_aggregator",
+      reason: [
+        "Cannot assert zero-cost inference",
+        problems.length ? `negative/sentinel price(s): ${problems.join(", ")}` : "",
+        unknowns.length ? `incomplete/unsupported pricing evidence: ${unknowns.join("; ")}` : "",
+        "OpenRouter uses -1 for routing/meta models whose price is not a fixed per-token amount.",
+      ].filter(Boolean).join("; ") + ".",
+    };
   }
 
   if (hasPositive) {
@@ -195,25 +339,17 @@ export function classifyPricing(pricing: OpenRouterPricing | undefined | null): 
       isFree: false,
       pricingClass: "paid",
       accessType: "free_through_aggregator",
-      reason: `Paid: non-zero price(s) on ${problems.join(", ")}.`,
+      reason: `Positive published price(s): ${problems.join(", ")}. This does not establish account-specific access or billing.`,
     };
   }
 
-  if (hasNegative) {
-    return {
-      isFree: false,
-      pricingClass: "unknown",
-      accessType: "free_through_aggregator",
-      reason: `Cannot assert free: negative/sentinel price on ${problems.join(", ")}. OpenRouter uses -1 for routing/meta models whose price is not a fixed per-token amount.`,
-    };
-  }
-
-  // All known usage dimensions are zero (or absent). Treat as zero-cost inference.
+  // The endpoint's reported prices are authoritative; optional absent
+  // dimensions are not treated as additional charges.
   return {
     isFree: true,
     pricingClass: "zero_cost_inference",
     accessType: "free_through_aggregator",
-    reason: "Zero-cost inference: prompt/completion/request/image/web_search/reasoning all priced at 0.",
+    reason: "Zero-cost inference: reported prompt/completion and any other listed price dimensions are 0.",
   };
 }
 
@@ -348,13 +484,9 @@ function stringArray(value: unknown): string[] | undefined {
 
 function parsePricing(value: unknown): OpenRouterPricing | undefined {
   if (!isRecord(value)) return undefined;
-  const pricing: OpenRouterPricing = {};
-  for (const key of Object.keys(value)) {
-    const entry = value[key];
-    if (typeof entry !== "string" && typeof entry !== "number") return undefined;
-    pricing[key] = entry;
-  }
-  return pricing;
+  // Preserve nested conditional overrides and future provider fields so a
+  // newly billable dimension cannot be silently dropped before classification.
+  return value as OpenRouterPricing;
 }
 
 function parseArchitecture(value: unknown): OpenRouterArchitecture | undefined {

@@ -134,6 +134,34 @@ CREATE TABLE IF NOT EXISTS availability_sources (
   PRIMARY KEY (availability_id, source_id)
 );
 
+-- Automated source observations stay separate from the human verification rows.
+CREATE TABLE IF NOT EXISTS availability_claim_evidence (
+  availability_id TEXT NOT NULL,
+  claim_key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  source_id TEXT,
+  source_url TEXT NOT NULL,
+  source_title TEXT,
+  observed_at TEXT NOT NULL,
+  freshness_ttl_ms INTEGER NOT NULL,
+  confidence TEXT NOT NULL DEFAULT 'likely'
+    CHECK (confidence IN ('verified','likely','unverified','stale')),
+  PRIMARY KEY (availability_id, claim_key)
+);
+
+CREATE TABLE IF NOT EXISTS availability_claim_evidence_history (
+  id TEXT PRIMARY KEY,
+  availability_id TEXT NOT NULL,
+  claim_key TEXT NOT NULL,
+  previous_value_json TEXT,
+  new_value_json TEXT NOT NULL,
+  source_id TEXT,
+  source_url TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  confidence TEXT NOT NULL DEFAULT 'likely'
+    CHECK (confidence IN ('verified','likely','unverified','stale'))
+);
+
 CREATE TABLE IF NOT EXISTS verification_history (
   id TEXT PRIMARY KEY,
   availability_id TEXT NOT NULL,
@@ -206,6 +234,9 @@ CREATE INDEX IF NOT EXISTS idx_sources_availability ON sources(availability_id);
 CREATE INDEX IF NOT EXISTS idx_avail_sources_avail ON availability_sources(availability_id);
 CREATE INDEX IF NOT EXISTS idx_avail_sources_source ON availability_sources(source_id);
 CREATE INDEX IF NOT EXISTS idx_verif_hist_avail ON verification_history(availability_id);
+CREATE INDEX IF NOT EXISTS idx_claim_evidence_avail ON availability_claim_evidence(availability_id);
+CREATE INDEX IF NOT EXISTS idx_claim_evidence_history_avail
+  ON availability_claim_evidence_history(availability_id, claim_key, observed_at);
 
 CREATE TABLE IF NOT EXISTS collector_runs (
   id TEXT PRIMARY KEY,
@@ -317,6 +348,8 @@ export function isSeeded(): boolean {
 export function resetDb(): void {
   const db = getDb();
   for (const t of [
+    "availability_claim_evidence_history",
+    "availability_claim_evidence",
     "availability_sources",
     "verification_history",
     "change_history",

@@ -11,8 +11,19 @@ import { AccessBadge, BackLink, Caps, ConfidenceBadge, EmptyState, ExternalLink,
 import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
 import { buildSetupSnippet } from "@/lib/setup-snippets";
+import type { AvailabilityClaimEvidence } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+function formatEvidenceDate(value: string): string {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return value;
+  return `${new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "UTC",
+  }).format(timestamp)} UTC`;
+}
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -111,8 +122,22 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
           <aside className="sheet px-4 py-2 ruled self-start" aria-label="Availability summary">
-            <KV label="Best status"><StatusPill status={m.bestStatus ?? "unknown"} /></KV>
-            <KV label="Confidence"><ConfidenceBadge conf={m.bestConfidence} /></KV>
+            <KV label="Best status">
+              <StatusPill
+                status={m.bestStatus ?? "unknown"}
+                providerId={m.routes[0]?.availability.providerId}
+                dataOrigin={m.routes[0]?.availability.dataOrigin}
+                collectionMode={m.routes[0]?.availability.collectionMode}
+                freshness={m.routes[0]?.freshness}
+              />
+            </KV>
+            <KV label="Confidence">
+              <ConfidenceBadge
+                conf={m.bestConfidence}
+                dataOrigin={m.routes[0]?.availability.dataOrigin}
+                freshness={m.routes[0]?.freshness}
+              />
+            </KV>
             <KV label="Free routes"><span className="num text-[18px] font-medium">{m.freeRouteCount}</span></KV>
             <KV label="Harnesses"><span className="num text-[18px] font-medium">{m.harnessCount}</span></KV>
             <div className="py-2 text-[11.5px] text-[var(--fg-mute)] num">Last verified {daysAgo(m.routes[0]?.availability.lastVerifiedAt)}</div>
@@ -126,13 +151,21 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           <EmptyState>No currently-free routes tracked for this model.</EmptyState>
         ) : (
           <ol className="sheet ruled overflow-hidden">
-            {m.routes.map(({ availability: a, provider: p, freshness, sources }) => {
+            {m.routes.map(({ availability: a, provider: p, freshness, sources, claimEvidence }) => {
               const enriched = routeMap.get(a.id);
               return (
                 <li key={a.id} className="px-4 sm:px-5 py-4 flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-x-4 gap-y-2 flex-wrap">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <span className="mt-[7px]"><StatusIcon status={a.status} /></span>
+                      <span className="mt-[7px]">
+                        <StatusIcon
+                          status={a.status}
+                          providerId={a.providerId}
+                          dataOrigin={a.dataOrigin}
+                          collectionMode={a.collectionMode}
+                          freshness={freshness}
+                        />
+                      </span>
                       <div className="min-w-0">
                         <div className="flex items-baseline gap-x-3 gap-y-1 flex-wrap">
                           <Link href={`/providers/${p.id}`} className="font-semibold text-[16px] link-quiet">{p.name}</Link>
@@ -141,7 +174,11 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                         <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1.5">
                           <AccessBadge type={a.accessType} />
                           <FreshnessBadge tier={freshness} />
-                          <ConfidenceBadge conf={a.verificationConfidence} />
+                          <ConfidenceBadge
+                            conf={a.verificationConfidence}
+                            dataOrigin={a.dataOrigin}
+                            freshness={freshness}
+                          />
                           <span className="num text-[11.5px] text-[var(--fg-mute)]">verified {daysAgo(a.lastVerifiedAt)}</span>
                         </div>
                       </div>
@@ -170,6 +207,63 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                   </dl>
 
                   <div className="pl-[19px] flex flex-col gap-2">
+                    {claimEvidence.length > 0 && (
+                      <div className="notice flex flex-col gap-2" data-tone={freshness === "likely" ? "info" : "warn"}>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Signal tone="info">Automated source observation</Signal>
+                          <span className="text-[11.5px] text-[var(--fg-mute)]">
+                            Collector evidence; not human/admin review.
+                          </span>
+                        </div>
+                        <ul className="flex flex-col gap-2 text-[12px]">
+                          {claimEvidence.map((observation: AvailabilityClaimEvidence) => {
+                            const value =
+                              observation.value && typeof observation.value === "object"
+                                ? (observation.value as Record<string, unknown>)
+                                : {};
+                            const exactModelId =
+                              typeof value.exactModelId === "string" ? value.exactModelId : a.modelId;
+                            const reportedPrices =
+                              value.reportedPrices && typeof value.reportedPrices === "object"
+                                ? JSON.stringify(value.reportedPrices)
+                                : null;
+                            return (
+                              <li key={observation.claimKey} className="flex flex-col gap-0.5">
+                                <div className="font-medium">
+                                  {observation.claimKey === "catalog_listing" ? "Catalog listing" : "Published pricing"}
+                                  {" · "}
+                                  {observation.freshness === "current" ? "current" : "expired"}
+                                </div>
+                                <div>
+                                  Exact OpenRouter model ID: <span className="mono break-all">{exactModelId}</span>
+                                  {observation.claimKey === "catalog_listing" &&
+                                    ` · ${value.listed === true ? "listed" : "not listed"}`}
+                                </div>
+                                {observation.claimKey === "pricing" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    Classification: {typeof value.classification === "string" ? value.classification : "unknown"}
+                                    {reportedPrices ? ` · Reported prices: ${reportedPrices}` : ""}
+                                  </div>
+                                )}
+                                <div>
+                                  Source:{" "}
+                                  <a href={observation.sourceUrl} target="_blank" rel="noreferrer" className="link break-all">
+                                    {observation.sourceTitle ?? observation.sourceUrl}
+                                  </a>
+                                </div>
+                                <div className="text-[var(--fg-mute)]">
+                                  Observed {formatEvidenceDate(observation.observedAt)} · Expires {formatEvidenceDate(observation.expiresAt)}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <p className="text-[11.5px] leading-relaxed">
+                          Catalog listing and published pricing do not establish inference success, uptime, quota,
+                          account-specific eligibility, or billing state. Usage limits were not checked.
+                        </p>
+                      </div>
+                    )}
                     {a.isActive && a.dataOrigin === "live_collector" && !a.freeQuotaValue && !a.dailyLimit && !a.monthlyLimit && !a.rateLimitRpm && !a.rateLimitTpm && (
                       <div className="notice text-[12.5px]" data-tone="warn">
                         Free inference pricing; usage limits (rate / request / token caps) are <strong>not specified by the source</strong>. This is not unlimited access.
@@ -202,7 +296,13 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                               <a href={s.url} target="_blank" rel="noreferrer" className="text-[var(--fg-dim)] hover:text-[var(--fg)] link-quiet break-all">
                                 {s.title ?? s.url} <span aria-hidden>↗</span>
                               </a>
-                              {s.isVerified && <span className="ml-1.5"><Signal tone="ok">Verified</Signal></span>}
+                              {s.isVerified && (
+                                <span className="ml-1.5">
+                                  <Signal tone={a.dataOrigin === "live_collector" ? "info" : "ok"}>
+                                    {a.dataOrigin === "live_collector" ? "Official source" : "Verified source"}
+                                  </Signal>
+                                </span>
+                              )}
                             </li>
                           ))}
                         </ul>

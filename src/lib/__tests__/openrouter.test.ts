@@ -1,14 +1,19 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ModelCard } from "@/components/ModelCard";
 import { resetDb, getDb } from "../db";
 import {
   classifyPricing,
   normalizeModel,
   parseCatalog,
+  OPENROUTER_CLAIM_TTL_MS,
   OPENROUTER_PROVIDER_ID,
   type OpenRouterModel,
   type FetchLike,
 } from "../collectors/openrouter";
 import { runOpenRouterCollector } from "../collectors/run";
+import { getModelViews } from "../queries";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -71,7 +76,7 @@ describe("OpenRouter catalog parser", () => {
     }]);
   });
 
-  it("rejects malformed pricing instead of treating an invalid value as absent", () => {
+  it("preserves malformed pricing so it is classified unknown instead of silently dropped", () => {
     const [model] = parseCatalog({
       data: [{
         id: "author/model",
@@ -79,8 +84,8 @@ describe("OpenRouter catalog parser", () => {
         pricing: { prompt: { per_token: 0 }, completion: "0" },
       }],
     });
-    expect(model.pricing).toBeUndefined();
-    expect(classifyPricing(model.pricing).isFree).toBe(false);
+    expect(model.pricing).toMatchObject({ prompt: { per_token: 0 }, completion: "0" });
+    expect(classifyPricing(model.pricing).pricingClass).toBe("unknown");
   });
 });
 
@@ -98,6 +103,16 @@ function throwingFetch(err: Error): FetchLike {
   return async () => {
     throw err;
   };
+}
+
+function malformedEntryFetch(model: OpenRouterModel): FetchLike {
+  return async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => ({ data: [model, null] }),
+    text: async () => "",
+  });
 }
 
 function abortingFetch(): FetchLike {
@@ -159,9 +174,34 @@ describe("classifyPricing — free model detection", () => {
     expect(c.pricingClass).toBe("paid");
   });
 
-  it("treats a missing price dimension as free", () => {
+  it("retains the existing rule for an absent optional price dimension", () => {
     const c = classifyPricing({ prompt: "0", completion: "0" });
     expect(c.isFree).toBe(true);
+  });
+
+  it("keeps incomplete or unknown pricing fields unknown, not paid", () => {
+    expect(classifyPricing({ prompt: "0.00001" }).pricingClass).toBe("unknown");
+    expect(
+      classifyPricing({ prompt: "0", completion: "0", future_billable_field: "0.1" })
+        .pricingClass,
+    ).toBe("unknown");
+  });
+
+  it("checks conditional pricing overrides instead of dropping them", () => {
+    const classification = classifyPricing({
+      prompt: "0",
+      completion: "0",
+      overrides: [{ prompt: "0.00001", min_prompt_tokens: 1000 }],
+    });
+    expect(classification.pricingClass).toBe("paid");
+    expect(classification.isFree).toBe(false);
+    expect(
+      classifyPricing({
+        prompt: "0",
+        completion: "0",
+        overrides: [{ min_prompt_tokens: 1000 }],
+      }).pricingClass,
+    ).toBe("unknown");
   });
 
   it("flags paid when only request is non-zero", () => {
@@ -226,6 +266,235 @@ describe("runOpenRouterCollector", () => {
     expect(countValue(src)).toBe(1);
   });
 
+  it("persists exact-ID catalog/pricing observations and serves their freshness to the model view", async () => {
+    const observedAt = new Date(Date.now() - 60_000);
+    const modelId = "openrouter__meta-llama/llama-3.1-8b:free";
+    const report = await runOpenRouterCollector({
+      now: observedAt,
+      fetchImpl: catalogFetch([mkModel("meta-llama/llama-3.1-8b:free", FREE_PRICING)]),
+    });
+    expect(report.status).toBe("success");
+
+    const view = getModelViews().find((entry) => entry.id === modelId);
+    expect(view).toBeDefined();
+    const route = view!.routes.find((entry) => entry.availability.providerId === OPENROUTER_PROVIDER_ID);
+    expect(route?.freshness).toBe("likely");
+    expect(route?.claimEvidence.map((entry) => entry.claimKey).sort()).toEqual([
+      "catalog_listing",
+      "pricing",
+    ]);
+    expect(route?.claimEvidence.every((entry) => entry.freshness === "current")).toBe(true);
+    expect(route?.claimEvidence.every((entry) => entry.sourceUrl === "https://openrouter.ai/api/v1/models")).toBe(true);
+    expect(
+      Date.parse(route!.claimEvidence[0].expiresAt) - Date.parse(route!.claimEvidence[0].observedAt),
+    ).toBe(OPENROUTER_CLAIM_TTL_MS);
+    expect(route?.claimEvidence.every((entry) => {
+      const value = entry.value as { exactModelId?: string };
+      return value.exactModelId === "meta-llama/llama-3.1-8b:free";
+    })).toBe(true);
+    expect(
+      renderToStaticMarkup(createElement(ModelCard, { m: view! })),
+    ).toContain("Listed");
+  });
+
+  it("marks incomplete pricing unknown without calling the route paid or unavailable", async () => {
+    const id = "openrouter__meta-llama/llama-3.1-8b:free__openrouter";
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("meta-llama/llama-3.1-8b:free", FREE_PRICING)]),
+    });
+    const report = await runOpenRouterCollector({
+      fetchImpl: catalogFetch([
+        mkModel("meta-llama/llama-3.1-8b:free", { prompt: "0" }),
+      ]),
+    });
+    expect(report.freeRoutesRemoved).toBe(1);
+
+    const db = getDb();
+    const route = requiredRow(db.prepare("SELECT * FROM availability WHERE id = ?").get(id));
+    expect(route.status).toBe("unknown");
+    expect(route.is_active).toBe(0);
+    expect(route.verification_notes).toMatch(/withheld as unknown/);
+    expect(route.verification_notes).toMatch(/not classified as paid or unavailable/);
+    const evidence = requiredRow(
+      db.prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+      ).get(id),
+    );
+    expect(JSON.parse(String(evidence.value_json))).toMatchObject({
+      classification: "unknown",
+      exactModelId: "meta-llama/llama-3.1-8b:free",
+    });
+  });
+
+  it("expires evidence and does not renew it after a failed refresh", async () => {
+    const availabilityId = "openrouter__meta-llama/llama-3.1-8b:free__openrouter";
+    const observedAt = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    await runOpenRouterCollector({
+      now: observedAt,
+      fetchImpl: catalogFetch([mkModel("meta-llama/llama-3.1-8b:free", FREE_PRICING)]),
+    });
+    const db = getDb();
+    const before = requiredRow(
+      db.prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+      ).get(availabilityId),
+    ).observed_at;
+    const expiredView = getModelViews().find(
+      (entry) => entry.id === "openrouter__meta-llama/llama-3.1-8b:free",
+    );
+    expect(expiredView).toBeDefined();
+    expect(expiredView?.bestFreshness).toBe("stale");
+    expect(renderToStaticMarkup(createElement(ModelCard, { m: expiredView! }))).toContain("Last listed");
+
+    const failure = await runOpenRouterCollector({
+      now: new Date(),
+      fetchImpl: throwingFetch(new Error("mock refresh failure")),
+    });
+    expect(failure.status).toBe("failed");
+    const after = requiredRow(
+      db.prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+      ).get(availabilityId),
+    ).observed_at;
+    expect(after).toBe(before);
+  });
+
+  it("treats provider model-ID changes as unlisted-old and listed-new, without fuzzy carryover", async () => {
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("author/model-v1", FREE_PRICING)]),
+    });
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("author/model-v2", FREE_PRICING)]),
+    });
+
+    const db = getDb();
+    const oldEvidence = requiredRow(
+      db.prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+      ).get("openrouter__author/model-v1__openrouter"),
+    );
+    expect(JSON.parse(String(oldEvidence.value_json))).toEqual({
+      exactModelId: "author/model-v1",
+      listed: false,
+    });
+    const newEvidence = requiredRow(
+      db.prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+      ).get("openrouter__author/model-v2__openrouter"),
+    );
+    expect(JSON.parse(String(newEvidence.value_json))).toEqual({
+      exactModelId: "author/model-v2",
+      listed: true,
+    });
+  });
+
+  it("does not interpret an empty catalog as negative evidence for existing routes", async () => {
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("author/model", FREE_PRICING)]),
+    });
+    const report = await runOpenRouterCollector({ fetchImpl: catalogFetch([]) });
+    expect(report.status).toBe("failed");
+    expect(activeAvailCount()).toBe(1);
+    expect(report.freeRoutesRemoved).toBe(0);
+  });
+
+  it("does not renew evidence or invent availability/payment claims after failed, empty, or malformed refreshes", async () => {
+    const externalId = "meta-llama/llama-3.1-8b:free";
+    const model = mkModel(externalId, FREE_PRICING);
+    const availabilityId = `openrouter__${externalId}__openrouter`;
+    const failedRefreshes: Array<{
+      name: string;
+      fetchImpl: (model: OpenRouterModel) => FetchLike;
+      status: "failed" | "partial";
+    }> = [
+      {
+        name: "network failure",
+        fetchImpl: () => throwingFetch(new Error("mock refresh failure")),
+        status: "failed",
+      },
+      {
+        name: "empty catalog",
+        fetchImpl: () => catalogFetch([]),
+        status: "failed",
+      },
+      {
+        name: "malformed payload",
+        fetchImpl: () => async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({ foo: [] }),
+          text: async () => "",
+        }),
+        status: "failed",
+      },
+      {
+        name: "malformed catalog entry",
+        fetchImpl: (validModel) => malformedEntryFetch(validModel),
+        status: "partial",
+      },
+    ];
+
+    for (const scenario of failedRefreshes) {
+      resetDb();
+      const firstObservedAt = new Date(Date.now() - 60_000);
+      await runOpenRouterCollector({
+        now: firstObservedAt,
+        fetchImpl: catalogFetch([model]),
+      });
+      const db = getDb();
+      const beforeListing = requiredRow(
+        db.prepare(
+          "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+        ).get(availabilityId),
+      ).observed_at;
+      const beforePricing = requiredRow(
+        db.prepare(
+          "SELECT observed_at, value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+        ).get(availabilityId),
+      );
+      const beforeRoute = requiredRow(
+        db.prepare(
+          "SELECT status, is_active, payment_requirement_known, requires_payment_method FROM availability WHERE id = ?",
+        ).get(availabilityId),
+      );
+
+      const report = await runOpenRouterCollector({
+        now: new Date(Date.now() + 60_000),
+        fetchImpl: scenario.fetchImpl(model),
+      });
+      expect(report.status, scenario.name).toBe(scenario.status);
+
+      const afterListing = requiredRow(
+        db.prepare(
+          "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+        ).get(availabilityId),
+      ).observed_at;
+      const afterPricing = requiredRow(
+        db.prepare(
+          "SELECT observed_at, value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+        ).get(availabilityId),
+      );
+      const afterRoute = requiredRow(
+        db.prepare(
+          "SELECT status, is_active, payment_requirement_known, requires_payment_method FROM availability WHERE id = ?",
+        ).get(availabilityId),
+      );
+      expect(afterListing, scenario.name).toBe(beforeListing);
+      expect(afterPricing.observed_at, scenario.name).toBe(beforePricing.observed_at);
+      expect(afterPricing.value_json, scenario.name).toBe(beforePricing.value_json);
+      expect(afterRoute, scenario.name).toEqual(beforeRoute);
+      expect(afterRoute.status, scenario.name).toBe("available");
+      expect(afterRoute.is_active, scenario.name).toBe(1);
+      expect(afterRoute.payment_requirement_known, scenario.name).toBe(0);
+      expect(afterRoute.requires_payment_method, scenario.name).toBe(0);
+      expect(JSON.parse(String(afterPricing.value_json))).toMatchObject({
+        classification: "zero_cost_inference",
+        exactModelId: externalId,
+      });
+    }
+  });
+
   it("malformed API response (missing data) fails without writing data", async () => {
     const bad: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ foo: [] }), text: async () => "" });
     const report = await runOpenRouterCollector({ fetchImpl: bad });
@@ -279,25 +548,40 @@ describe("runOpenRouterCollector", () => {
     expect(changeCountFor("openrouter__a/b__openrouter")).toBeGreaterThanOrEqual(1);
   });
 
-  it("model becoming paid is removed (not deleted)", async () => {
+  it("positive published pricing removes the free route without claiming inference is unavailable", async () => {
     await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", FREE_PRICING)]) });
     expect(activeAvailCount()).toBe(1);
     const r2 = await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", PAID_PRICING)]) });
     expect(r2.removedFreeRoutes.length).toBe(1);
     expect(activeAvailCount()).toBe(0);
-    // row preserved but marked unavailable/inactive
+    // Row remains for audit, but source pricing alone does not establish that
+    // inference is unavailable or that this user's account is billed.
     const db = getDb();
     const a = requiredRow(db.prepare("SELECT * FROM availability WHERE id = 'openrouter__a/b__openrouter'").get());
     expect(a.is_active).toBe(0);
-    expect(a.status).toBe("unavailable");
+    expect(a.status).toBe("unknown");
     expect(a.data_origin).toBe("live_collector");
+    expect(a.verification_notes).toMatch(/does not establish account billing or access/);
   });
 
   it("model disappearing from the catalog is marked removed", async () => {
-    await runOpenRouterCollector({ fetchImpl: catalogFetch([mkModel("a/b", FREE_PRICING)]) });
-    const r2 = await runOpenRouterCollector({ fetchImpl: catalogFetch([]) });
+    await runOpenRouterCollector({
+      fetchImpl: catalogFetch([
+        mkModel("a/b", FREE_PRICING),
+        mkModel("author/other", PAID_PRICING),
+      ]),
+    });
+    const r2 = await runOpenRouterCollector({
+      fetchImpl: catalogFetch([mkModel("author/other", PAID_PRICING)]),
+    });
     expect(r2.removedFreeRoutes.length).toBe(1);
     expect(activeAvailCount()).toBe(0);
+    const evidence = requiredRow(
+      getDb().prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = 'openrouter__a/b__openrouter' AND claim_key = 'catalog_listing'",
+      ).get(),
+    );
+    expect(JSON.parse(String(evidence.value_json))).toEqual({ exactModelId: "a/b", listed: false });
   });
 
   it("changed context limit is recorded as a model change", async () => {
