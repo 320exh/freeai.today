@@ -9,8 +9,8 @@
  * Usage (run from the project root). On a systemd host it inspects the deployed
  * unit's configured environment (EnvironmentFile / Environment), so it does not
  * depend on the interactive shell having the variables exported:
- *   npm run smoke:deploy -- --base-url http://localhost:3000
- *   npm run smoke:deploy -- --collector --restart --admin-password '<plaintext>'
+ *   npm run smoke:deploy -- --base-url http://localhost:3000 --expect-agent-auth enabled --expect-agent-auth-mode broker-rs256
+ *   npm run smoke:deploy -- --expect-agent-auth disabled
  *
  * Flags:
  *   --base-url <url>    base URL of the deployed app (default http://localhost:3000)
@@ -18,6 +18,8 @@
  *   --restart           exercise the web-service restart + DB-persistence check (systemd)
  *   --admin-password <p> plaintext admin password to verify a successful auth (200)
  *   --unit <name>       web systemd unit name (default freeai)
+ *   --expect-agent-auth <enabled|disabled>  expected running gate state (required)
+ *   --expect-agent-auth-mode <mode>         expected running mode (required when enabled)
  *
  * Exit code: 0 if no FAIL; 1 if any FAIL.
  */
@@ -26,6 +28,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "../src/lib/collectors/loadEnv";
+import { checkAgentAuthExpectation } from "./deploy-smoke-agent-auth";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -54,7 +57,10 @@ function parseArgs(argv: string[]): Record<string, string> {
     else if (argv[i].startsWith("--")) {
       const k = argv[i].slice(2);
       const v = argv[i + 1];
-      if (v !== undefined && !v.startsWith("--")) {
+      const requiresValue = k === "expect-agent-auth" || k === "expect-agent-auth-mode";
+      if (requiresValue && (v === undefined || v.startsWith("--"))) {
+        out[k] = "";
+      } else if (v !== undefined && !v.startsWith("--")) {
         out[k] = v;
         i++;
       } else out[k] = "1";
@@ -136,7 +142,7 @@ function serviceProcessEnvValue(unit: string, name: string): string | null {
   }
 }
 
-function envCheck(unit: string) {
+function envCheck(unit: string, args: Record<string, string>) {
   const required = ["ADMIN_PASSWORD_HASH"];
   const optional = [
     "ADMIN_USERNAME",
@@ -177,13 +183,16 @@ function envCheck(unit: string) {
     pass(`env:${k}`, where ? `present (${where})` : "unset (optional)");
   }
 
-  const agentAuthEnabled = serviceProcessEnvValue(unit, "FREEAI_AGENT_AUTH_ENABLED");
-  if (agentAuthEnabled === "false") {
-    pass("agent-auth-gate", "disabled in the running service process");
-  } else if (agentAuthEnabled === null) {
-    fail("agent-auth-gate", "could not verify the running service process value");
-  } else {
-    fail("agent-auth-gate", "must be exactly false in the running service process");
+  const agentAuthResults = checkAgentAuthExpectation({
+    expectedState: args["expect-agent-auth"],
+    expectedMode: args["expect-agent-auth-mode"],
+    actualEnabled: serviceProcessEnvValue(unit, "FREEAI_AGENT_AUTH_ENABLED"),
+    actualMode: serviceProcessEnvValue(unit, "FREEAI_AGENT_AUTH_MODE"),
+  });
+  for (const result of agentAuthResults) {
+    if (result.status === "PASS") pass(result.name, result.detail);
+    else if (result.status === "FAIL") fail(result.name, result.detail);
+    else skip(result.name, result.detail);
   }
 }
 
@@ -426,7 +435,7 @@ async function main() {
   const baseUrl = args["base-url"] ?? process.env.SMOKE_BASE_URL ?? "http://localhost:3000";
   const unit = args.unit ?? "freeai";
 
-  envCheck(unit);
+  envCheck(unit, args);
   await collectorHealthCheck();
   await httpChecks(baseUrl);
   const before = await dbReadable(baseUrl);
