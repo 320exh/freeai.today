@@ -9,7 +9,7 @@ import { metadata as freeMetadata } from "@/app/(app)/free/page";
 import { metadata as harnessesMetadata } from "@/app/(app)/harnesses/page";
 import { metadata as modelsMetadata } from "@/app/(app)/models/page";
 import { metadata as providersMetadata } from "@/app/(app)/providers/page";
-import { generateMetadata as modelDetailMetadata } from "@/app/(app)/models/[id]/page";
+import { generateMetadata as modelDetailMetadata } from "@/app/(app)/models/[...id]/page";
 import { generateMetadata as providerDetailMetadata } from "@/app/(app)/providers/[id]/page";
 import { generateMetadata as harnessDetailMetadata } from "@/app/(app)/harnesses/[id]/page";
 import robots from "@/app/robots";
@@ -225,7 +225,7 @@ describe("indexing metadata", () => {
     expect(paths).not.toContain(`/providers/${encodeURIComponent(provider.id)}`);
     expect(paths).not.toContain(`/harnesses/${encodeURIComponent(harness.harnessId)}`);
     expect(sitemap().map((entry) => new URL(entry.url).pathname)).toEqual(paths);
-    const modelMetadata = await modelDetailMetadata({ params: Promise.resolve({ id: model.id }) });
+    const modelMetadata = await modelDetailMetadata({ params: Promise.resolve({ id: [model.id] }) });
     expect(modelMetadata.robots).toEqual({ index: false, follow: false });
     expect(modelMetadata.openGraph?.description).toContain("Best-route freshness: Seed / Demo");
     expect(modelMetadata.openGraph?.description).not.toContain("Verified sources");
@@ -240,7 +240,7 @@ describe("indexing metadata", () => {
     fixture = makeVerifiedProductionFixture();
 
     const modelMetadata = await modelDetailMetadata({
-      params: Promise.resolve({ id: fixture.modelId }),
+      params: Promise.resolve({ id: [fixture.modelId] }),
     });
     const providerMetadata = await providerDetailMetadata({
       params: Promise.resolve({ id: fixture.providerId }),
