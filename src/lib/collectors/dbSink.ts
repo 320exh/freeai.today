@@ -10,8 +10,12 @@ import {
   GEMINI_PROVIDER_ID,
   GEMINI_SOURCE_CATALOG_ID,
   GEMINI_SOURCE_CATALOG_URL,
+  GEMINI_SOURCE_CATALOG_API_ID,
+  GEMINI_SOURCE_CATALOG_API_URL,
   GEMINI_SOURCE_PRICING_ID,
   GEMINI_SOURCE_PRICING_URL,
+  GEMINI_SOURCE_DEPRECATIONS_ID,
+  GEMINI_SOURCE_DEPRECATIONS_URL,
   GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_RATELIMITS_URL,
   GEMINI_SOURCE_BILLING_ID,
@@ -289,6 +293,23 @@ export class DbCollectorSink implements CollectorSink {
     }
   }
 
+  recordClaimEvidence(
+    availabilityId: string,
+    observations: ClaimEvidenceObservation[],
+    sourceId: string,
+    linkedSourceIds: string[] = [],
+  ): boolean {
+    return withTransaction(() => {
+      const exists = getDb()
+        .prepare("SELECT 1 AS found FROM availability WHERE id = ?")
+        .get(availabilityId);
+      if (!exists) return false;
+      this.linkSources(availabilityId, linkedSourceIds);
+      this.recordClaims(availabilityId, observations, sourceId);
+      return true;
+    });
+  }
+
   ensureGeminiProvider(): void {
     const db = getDb();
     db.prepare(
@@ -309,16 +330,35 @@ export class DbCollectorSink implements CollectorSink {
 
   ensureGeminiSources(): [string, string, string, string] {
     const db = getDb();
-    const ensure = (id: string, url: string, title: string, notes: string) => {
+    const ensure = (
+      id: string,
+      url: string,
+      title: string,
+      notes: string,
+      sourceType: "official_docs" | "official_api" = "official_docs",
+    ) => {
       db.prepare(
         `INSERT INTO sources
           (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
-         VALUES (?, ?, ?, 'official_docs', ?, 1, 'verified', ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, 1, 'verified', ?, ?, ?)
          ON CONFLICT(url) DO UPDATE SET last_checked_at=excluded.last_checked_at, date_last_checked=excluded.date_last_checked`
-      ).run(id, url, title, GEMINI_PROVIDER_ID, this.today, this.today, notes);
+      ).run(id, url, title, sourceType, GEMINI_PROVIDER_ID, this.today, this.today, notes);
     };
-    ensure(GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_CATALOG_URL, "Gemini API — Models", "Authoritative model list (GET /v1beta/models).");
+    ensure(GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_CATALOG_URL, "Gemini API — Models", "Official public model documentation and lifecycle notes.");
+    ensure(
+      GEMINI_SOURCE_CATALOG_API_ID,
+      GEMINI_SOURCE_CATALOG_API_URL,
+      "Gemini API — models.list",
+      "Exact IDs returned by the authenticated API catalog request; a listing is not proof of project eligibility or successful inference.",
+      "official_api",
+    );
     ensure(GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_PRICING_URL, "Gemini API — Pricing", "Authoritative free-of-charge tier pricing.");
+    ensure(
+      GEMINI_SOURCE_DEPRECATIONS_ID,
+      GEMINI_SOURCE_DEPRECATIONS_URL,
+      "Gemini API — Deprecations",
+      "Official lifecycle, replacement, API alias, and shutdown notices.",
+    );
     ensure(GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_RATELIMITS_URL, "Gemini API — Rate limits", "Per-model token-rate limits; RPM/RPD are dynamic per usage tier.");
     ensure(GEMINI_SOURCE_BILLING_ID, GEMINI_SOURCE_BILLING_URL, "Gemini API — Billing", "Free tier requires no credit card.");
     return [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
@@ -693,38 +733,44 @@ export class DbCollectorSink implements CollectorSink {
     });
   }
 
-  markRemoved(availabilityId: string, reason?: string, sourceUrl?: string): boolean {
+  markRemoved(
+    availabilityId: string,
+    reason?: string,
+    sourceUrl?: string,
+    options: {
+      status?: "unavailable" | "unknown";
+      sourceId?: string;
+      claimObservations?: ClaimEvidenceObservation[];
+      linkedSourceIds?: string[];
+    } = {},
+  ): boolean {
     return withTransaction(() => {
     const db = getDb();
     const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
     if (!existing || existing.is_active !== 1) return false;
     const defaultReason = existing.provider_id === GEMINI_PROVIDER_ID
-      ? "Model no longer present in the Gemini live catalog."
+      ? "Model no longer present in the Gemini live catalog; availability is not confirmed."
       : existing.provider_id === SAMBANOVA_PROVIDER_ID
         ? "Model no longer present in the SambaNova live catalog."
         : "Model no longer present in the OpenRouter live catalog.";
     const note = reason ?? defaultReason;
-    const defaultCatalog = existing.provider_id === GEMINI_PROVIDER_ID
-      ? "Google catalog"
-      : existing.provider_id === SAMBANOVA_PROVIDER_ID
-        ? "SambaNova catalog"
-        : "OpenRouter catalog";
+    const status = options.status ?? "unavailable";
     // Provenance preservation (Decision 3, §14c): a human-verified (`production`)
     // route is still deactivated, but its attestation labels are kept.
     const isProduction = existing.data_origin === "production";
     const method = isProduction ? (rowNullableText(existing.verification_method) ?? "manual") : "collector";
     const origin = isProduction ? "production" : "live_collector";
     db.prepare(
-      `UPDATE availability SET is_active=0, status='unavailable', last_verified_at=?, verification_method=?,
-        data_origin=?, verification_notes='Removed from ${defaultCatalog} — no longer returned by the API.'
-       WHERE id=?`
-    ).run(this.today, method, origin, availabilityId);
+      `UPDATE availability SET is_active=0, status=?, last_verified_at=?, verification_method=?,
+        data_origin=?, verification_notes=?
+        WHERE id=?`
+    ).run(status, this.today, method, origin, note, availabilityId);
     this.recordChange({
       entityType: "availability",
       entityId: availabilityId,
-      fieldChanged: "removed",
+      fieldChanged: status === "unavailable" ? "removed" : "free_route_withheld",
       oldValue: `${existing.verification_confidence}/${existing.status}`,
-      newValue: "unavailable",
+      newValue: status === "unavailable" ? "unavailable" : "unknown",
       changeSource: "automated",
       sourceUrl: sourceUrl ?? OPENROUTER_SOURCE_URL,
       notes: note,
@@ -737,11 +783,126 @@ export class DbCollectorSink implements CollectorSink {
       previousConf: rowNullableText(existing.verification_confidence),
       previousStatus: rowNullableText(existing.status),
       newConf: rowNullableText(existing.verification_confidence),
-      newStatus: "unavailable",
+      newStatus: status,
       notes: note,
     });
+    if (options.linkedSourceIds) this.linkSources(availabilityId, options.linkedSourceIds);
+    if (options.claimObservations?.length) {
+      this.recordClaims(availabilityId, options.claimObservations, options.sourceId ?? "");
+    }
     invalidateRouteCache();
     return true;
+    });
+  }
+
+  /** Withhold a Gemini route when current published pricing no longer supports a free-tier claim. */
+  markGeminiNotFree(
+    availabilityId: string,
+    reason: string,
+    sourceId: string,
+    claimObservations: ClaimEvidenceObservation[],
+    sourceUrl = GEMINI_SOURCE_PRICING_URL,
+    linkedSourceIds: string[] = [],
+  ): boolean {
+    return withTransaction(() => {
+      const db = getDb();
+      const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
+      if (!existing || existing.is_active !== 1 || existing.provider_id !== GEMINI_PROVIDER_ID) return false;
+      db.prepare(
+        `UPDATE availability
+            SET is_active=0, status='unknown',
+                verification_confidence=CASE
+                  WHEN data_origin='production' THEN verification_confidence
+                  ELSE 'unverified'
+                END,
+                verification_notes=?
+          WHERE id=?`,
+      ).run(reason, availabilityId);
+      this.recordChange({
+        entityType: "availability",
+        entityId: availabilityId,
+        fieldChanged: "free_route_withheld",
+        oldValue: `${existing.verification_confidence}/${existing.status}`,
+        newValue: "unknown",
+        changeSource: "automated",
+        sourceUrl,
+        notes: reason,
+      });
+      this.appendVerificationHistory({
+        availabilityId,
+        modelId: rowNullableText(existing.model_id),
+        providerId: rowNullableText(existing.provider_id),
+        verifiedBy: `collector:${existing.provider_id}`,
+        previousConf: rowNullableText(existing.verification_confidence),
+        previousStatus: rowNullableText(existing.status),
+        newConf: existing.data_origin === "production"
+          ? rowNullableText(existing.verification_confidence)
+          : "unverified",
+        newStatus: "unknown",
+        notes: reason,
+      });
+      this.linkSources(availabilityId, linkedSourceIds);
+      this.recordClaims(availabilityId, claimObservations, sourceId);
+      invalidateRouteCache();
+      return true;
+    });
+  }
+
+  /** Ensure every configured Gemini exact-ID route can carry current evidence, even when withheld. */
+  ensureGeminiEvidenceRoute(
+    modelId: string,
+    sourceId: string,
+    claimObservations: ClaimEvidenceObservation[],
+    reason: string,
+    linkedSourceIds: string[] = [],
+  ): string {
+    return withTransaction(() => {
+      const db = getDb();
+      const availabilityId = `${modelId}__${GEMINI_PROVIDER_ID}`;
+      const existing = db.prepare("SELECT id FROM availability WHERE id = ?").get(availabilityId);
+      if (!existing) {
+        db.prepare(
+          `INSERT INTO availability
+            (id, model_id, provider_id, access_type, requires_api_key,
+             requires_payment_method, payment_requirement_known, requires_signup,
+             status, is_active, source_url, source_title, source_type,
+             last_verified_at, verification_method, verification_confidence,
+             verification_notes, data_origin, collection_mode)
+           VALUES (?, ?, ?, 'direct_api', 1, 0, 0, 1, 'unknown', 0, ?, ?, 'official_docs',
+                   ?, 'collector', 'unverified', ?, 'live_collector', 'live')`,
+        ).run(
+          availabilityId,
+          modelId,
+          GEMINI_PROVIDER_ID,
+          GEMINI_SOURCE_PRICING_URL,
+          "Google Gemini API — Pricing",
+          this.today,
+          reason,
+        );
+        this.recordChange({
+          entityType: "availability",
+          entityId: availabilityId,
+          fieldChanged: "free_route_withheld",
+          oldValue: null,
+          newValue: "unknown",
+          changeSource: "automated",
+          sourceUrl: GEMINI_SOURCE_PRICING_URL,
+          notes: reason,
+        });
+        this.appendVerificationHistory({
+          availabilityId,
+          modelId,
+          providerId: GEMINI_PROVIDER_ID,
+          verifiedBy: `collector:${GEMINI_PROVIDER_ID}`,
+          newConf: "unverified",
+          newStatus: "unknown",
+          notes: reason,
+        });
+      }
+      this.linkSources(availabilityId, linkedSourceIds);
+      this.recordClaims(availabilityId, claimObservations, sourceId);
+      invalidateRouteCache();
+      return availabilityId;
     });
   }
 

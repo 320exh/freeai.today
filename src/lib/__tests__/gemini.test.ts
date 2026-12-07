@@ -7,7 +7,9 @@ import {
   GEMINI_FREE_TIER,
   GEMINI_CATALOG_SNAPSHOT,
   GEMINI_SOURCE_CATALOG_ID,
+  GEMINI_SOURCE_CATALOG_API_ID,
   GEMINI_SOURCE_PRICING_ID,
+  GEMINI_SOURCE_DEPRECATIONS_ID,
   GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_BILLING_ID,
   parseCatalog,
@@ -15,6 +17,14 @@ import {
 } from "../collectors/gemini";
 import type { FetchLike } from "../collectors/openrouter";
 import { runGeminiCollector } from "../collectors/run";
+import { getModelView } from "../queries";
+import {
+  buildGeminiOfficialEvidence,
+  GEMINI_CLAIM_TTL_MS,
+  GEMINI_EVIDENCE_MODEL_IDS,
+  parseGeminiLifecycle,
+  parseGeminiPricing,
+} from "../collectors/gemini-evidence";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -32,14 +42,78 @@ function mkModel(id: string, extra: Partial<GeminiModel> = {}): GeminiModel {
   };
 }
 
-function catalogFetch(catalog: GeminiModel[]): FetchLike {
-  return async () => ({
+interface GeminiDocsFixture {
+  modelsMarkdown: string;
+  pricingMarkdown: string;
+  deprecationsMarkdown: string;
+}
+
+function pricingSection(modelId: string, input = "Free of charge", output = "Free of charge"): string {
+  return `## Pricing for \`${modelId}\`
+{% tab title="Standard" %}
+* Input price
+  * ${input}
+* Output price
+  * ${output}
+{% /tab %}
+`;
+}
+
+function defaultGeminiDocs(): GeminiDocsFixture {
+  const modelsMarkdown = `# Gemini API models
+${GEMINI_EVIDENCE_MODEL_IDS.map((id) =>
+  id === "gemini-2.5-flash-lite"
+    ? `- \`${id}\`: This model is not deprecated; access is currently limited to users who have actively used Gemini 2.5 models in the past.`
+    : `- \`${id}\`: Available through the Gemini API.`,
+).join("\n")}
+`;
+  const pricingMarkdown = `# Gemini API pricing
+${[
+    pricingSection("gemini-2.5-flash-lite"),
+    pricingSection("gemini-3.1-flash-lite"),
+    pricingSection("gemini-3.5-flash-lite"),
+    pricingSection("gemini-3.6-flash"),
+    pricingSection("gemini-3.8-flash"),
+  ].join("\n")}
+`;
+  const deprecationsMarkdown = `# Gemini API deprecations
+- Requests for \`gemini-2.5-flash\` are automatically routed to \`gemini-3.5-flash-lite\` at the same rates.
+- Requests for \`gemini-2.5-pro\` are automatically routed to \`gemini-3.8-flash\` at the same rates.
+- Requests for \`gemini-3.5-flash\` are automatically routed to \`gemini-3.6-flash\`.
+- Requests for \`gemini-3.7-flash\` are automatically routed to \`gemini-3.8-flash\`.
+| \`gemini-3.1-flash-lite\` | February 20, 2026 | May 7, 2027 |
+`;
+  return { modelsMarkdown, pricingMarkdown, deprecationsMarkdown };
+}
+
+function catalogFetch(
+  catalog: GeminiModel[],
+  docs: Partial<GeminiDocsFixture> = {},
+): FetchLike {
+  const fixture = { ...defaultGeminiDocs(), ...docs };
+  return async (url) => ({
     ok: true,
     status: 200,
     headers: { get: () => null },
     json: async () => ({ models: catalog }),
-    text: async () => "",
+    text: async () => {
+      if (url.includes("models.md")) return fixture.modelsMarkdown;
+      if (url.includes("pricing.md")) return fixture.pricingMarkdown;
+      if (url.includes("deprecations.md")) return fixture.deprecationsMarkdown;
+      return "";
+    },
   });
+}
+
+function docsFetchFailing(
+  source: "models" | "pricing" | "deprecations",
+  docs: Partial<GeminiDocsFixture> = {},
+): FetchLike {
+  const fallback = catalogFetch([], docs);
+  return async (url, init) => {
+    if (url.includes(`${source}.md`)) throw new Error(`mock ${source} docs outage`);
+    return fallback(url, init);
+  };
 }
 
 function throwingFetch(err: Error): FetchLike {
@@ -102,6 +176,242 @@ describe("Gemini catalog parser", () => {
   });
 });
 
+describe("Gemini exact-ID official evidence parsing", () => {
+  it("keeps API listing, published pricing, and lifecycle as independent claims", () => {
+    const docs = defaultGeminiDocs();
+    const result = buildGeminiOfficialEvidence({
+      modelIds: GEMINI_EVIDENCE_MODEL_IDS,
+      apiCatalogIds: new Set(["gemini-3.6-flash"]),
+      ...docs,
+      now: new Date("2026-12-06T00:00:00.000Z"),
+    });
+    const flash = result.evidenceByModelId.get("gemini-2.5-flash")!;
+    expect(flash.apiCatalogListed).toBe(false);
+    expect(flash.lifecycle).toMatchObject({
+      status: "deprecated_alias",
+      replacementModelId: "gemini-3.5-flash-lite",
+    });
+    expect(flash.pricing).toMatchObject({
+      status: "free",
+      basis: "documented_alias",
+      pricingModelId: "gemini-3.5-flash-lite",
+    });
+    expect(result.evidenceByModelId.get("gemini-2.5-flash-lite")?.lifecycle).toMatchObject({
+      status: "current_restricted",
+    });
+    expect(result.evidenceByModelId.get("gemini-3.1-flash-lite")?.lifecycle).toMatchObject({
+      status: "scheduled_shutdown",
+      shutdownDate: "May 7, 2027",
+    });
+    expect(result.evidenceByModelId.get("gemini-3.1-flash-lite")?.evaluatedClaims).toEqual({
+      catalogListing: true,
+      pricing: true,
+      lifecycle: true,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.pricing).toMatchObject({
+      status: "unknown",
+      pricingModelId: null,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(true);
+  });
+
+  it("does not evaluate claim absence from short or structurally incomplete docs", () => {
+    const docs = defaultGeminiDocs();
+    const result = buildGeminiOfficialEvidence({
+      modelIds: ["gemini-3.5-flash"],
+      apiCatalogIds: new Set(),
+      modelsMarkdown: docs.modelsMarkdown,
+      pricingMarkdown: "# Gemini API pricing\nInput price\nOutput price",
+      deprecationsMarkdown: docs.deprecationsMarkdown,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(false);
+
+    const malformedExactSection = `${docs.pricingMarkdown}
+## Pricing for \`gemini-3.5-flash\`
+* Input price
+  * undocumented
+* Output price
+  * undocumented
+`;
+    const malformed = buildGeminiOfficialEvidence({
+      modelIds: ["gemini-3.5-flash"],
+      apiCatalogIds: new Set(),
+      modelsMarkdown: docs.modelsMarkdown,
+      pricingMarkdown: malformedExactSection,
+      deprecationsMarkdown: docs.deprecationsMarkdown,
+    });
+    expect(malformed.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(false);
+  });
+
+  it("does not transfer replacement pricing to aliases without explicit rate language", () => {
+    const docs = defaultGeminiDocs();
+    expect(parseGeminiPricing(
+      "gemini-3.5-flash",
+      docs.pricingMarkdown,
+      docs.deprecationsMarkdown,
+    )).toMatchObject({
+      status: "unknown",
+      pricingModelId: null,
+      basis: null,
+    });
+    expect(parseGeminiLifecycle(
+      "gemini-3.5-flash",
+      docs.modelsMarkdown,
+      docs.deprecationsMarkdown,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({
+      status: "deprecated_alias",
+      replacementModelId: "gemini-3.6-flash",
+    });
+  });
+
+  it("parses Google's wrapped redirect prose and two-column Free Tier price tables", () => {
+    const deprecations = `# Deprecations
+## Gemini 2.5 Flash models
+\`gemini-2.5-flash\` is deprecated and is no longer available to select in Google
+AI Studio. API requests to
+\`gemini-2.5-flash\` automatically route to the replacement model,
+[\`gemini-3.5-flash-lite\`](/docs/models/gemini-3.5-flash-lite) at
+[Gemini 3.5 Flash-Lite rates](/docs/pricing#gemini-3.5-flash-lite).
+Access to \`gemini-2.5-flash-lite\` requires prior Gemini 2.5 model usage.
+\`gemini-2.5-flash-lite\` is not deprecated and remains available through the API.
+
+## Gemini 3 models
+| \`gemini-3.5-flash\` | May 19, 2026 | N/A | \`gemini-3.6-flash\` (\`gemini-3.5-flash\` is no longer available in Google AI Studio; the endpoint is not shutting down and automatically routes API requests to \`gemini-3.6-flash\`) |
+`;
+    const models = `# Models
+## Gemini 2.5 Flash-Lite
+Access to \`gemini-2.5-flash-lite\` requires prior Gemini 2.5 model usage.
+\`gemini-2.5-flash-lite\` is not deprecated and remains available through the API.
+`;
+    const pricing = `# Pricing
+## Gemini 3.5 Flash-Lite  {% id="gemini-3.5-flash-lite" %}
+{% tabs %}
+  {% tab title="Standard" %}
+  {% table %}
+  * Feature
+  * Free Tier
+  * Paid Tier, per 1M tokens in USD
+  ---
+  * Input price (text, image, video)
+  * Free of charge
+  * $0.30
+  ---
+  * Output price (including thinking tokens)
+  * Free of charge
+  * $2.50
+  {% /table %}
+  {% /tab %}
+{% /tabs %}
+## Gemini 3.6 Flash  {% id="gemini-3.6-flash" %}
+{% tabs %}
+  {% tab title="Standard" %}
+  {% table %}
+  * Input price
+  * Free of charge
+  * $0.75
+  * Output price
+  * Free of charge
+  * $3.75
+  {% /table %}
+  {% /tab %}
+{% /tabs %}
+`;
+    const flash = parseGeminiPricing("gemini-2.5-flash", pricing, deprecations);
+    expect(flash).toMatchObject({
+      status: "free",
+      basis: "documented_alias",
+      pricingModelId: "gemini-3.5-flash-lite",
+    });
+    expect(parseGeminiLifecycle(
+      "gemini-2.5-flash-lite",
+      models,
+      deprecations,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({ status: "current_restricted" });
+
+    const flashAlias = parseGeminiPricing("gemini-3.5-flash", pricing, deprecations);
+    expect(flashAlias).toMatchObject({ status: "unknown", pricingModelId: null });
+    expect(parseGeminiLifecycle(
+      "gemini-3.5-flash",
+      models,
+      deprecations,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({
+      status: "deprecated_alias",
+      replacementModelId: "gemini-3.6-flash",
+    });
+  });
+
+  it("keeps Google's multi-line lifecycle table cells scoped to the exact model row", () => {
+    const deprecations = `{% table %}
+  * Model
+  * Release date
+  * Shutdown date
+  * Recommended replacement
+  ---
+  * \`gemini-3.5-flash\`
+  * May 19, 2026
+  * N/A
+  * \`gemini-3.6-flash\` (\`gemini-3.5-flash\` is no longer available in Google AI Studio; the endpoint is not shutting down and automatically routes API requests to \`gemini-3.6-flash\`)
+  ---
+  * \`gemini-3.7-flash\`
+  * August 13, 2026
+  * N/A
+  * \`gemini-3.8-flash\` (\`gemini-3.7-flash\` is no longer available in Google AI Studio; the endpoint is not shutting down and automatically routes API requests to \`gemini-3.8-flash\`)
+  ---
+  * \`gemini-3.1-flash-lite\`
+  * May 7, 2026
+  * May 7, 2027
+  * \`gemini-3.5-flash-lite\`
+  {% /table %}`;
+
+    expect(parseGeminiLifecycle(
+      "gemini-3.5-flash",
+      "",
+      deprecations,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({
+      status: "deprecated_alias",
+      replacementModelId: "gemini-3.6-flash",
+      shutdownDate: "May 19, 2026",
+    });
+    expect(parseGeminiLifecycle(
+      "gemini-3.7-flash",
+      "",
+      deprecations,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({
+      status: "deprecated_alias",
+      replacementModelId: "gemini-3.8-flash",
+      shutdownDate: "August 13, 2026",
+    });
+    expect(parseGeminiLifecycle(
+      "gemini-3.1-flash-lite",
+      "- `gemini-3.1-flash-lite`: Listed in the public model docs.",
+      deprecations,
+      new Date("2026-12-06T00:00:00.000Z"),
+    )).toMatchObject({
+      status: "scheduled_shutdown",
+      replacementModelId: "gemini-3.5-flash-lite",
+      shutdownDate: "May 7, 2027",
+    });
+  });
+
+  it("does not infer shutdown from a past date alone", () => {
+    const lifecycle = parseGeminiLifecycle(
+      "gemini-3.1-flash-lite",
+      "- `gemini-3.1-flash-lite`: Listed in the public model docs.",
+      "| `gemini-3.1-flash-lite` | February 20, 2026 | May 7, 2027 |",
+      new Date("2028-01-01T00:00:00.000Z"),
+    );
+    expect(lifecycle).toMatchObject({
+      status: "unknown",
+      shutdownDate: "May 7, 2027",
+    });
+  });
+});
+
 describe("Gemini normalizeModel", () => {
   it("classifies a free-tier model with direct_api access, $0 pricing, no card", () => {
     const n = normalizeModel(mkModel("gemini-2.5-flash"));
@@ -119,12 +429,10 @@ describe("Gemini normalizeModel", () => {
     expect(a.status).toBe("available");
   });
 
-  it("stores the published per-model TPM but leaves RPM and RPD unknown (null)", () => {
+  it("does not invent a fixed per-model TPM or request quota", () => {
     const a = normalizeModel(mkModel("gemini-2.5-flash")).availability!;
-    // 2.5 Flash published TPM from the official rate-limits docs.
-    expect(a.rateLimitTpm).toBe(3_000_000);
-    // Google publishes no fixed public RPM/RPD grid for the standard API. These
-    // are intentionally null so the UI never invents them.
+    // Per-project limits are not inferred from the pricing claim.
+    expect(a.rateLimitTpm).toBeNull();
     expect(a.rateLimitRpm).toBeNull();
     expect(a.dailyLimit).toBeNull();
     expect(a.free.reason).toMatch(/AI Studio|usage tier|not publish/i);
@@ -163,6 +471,17 @@ describe("Gemini normalizeModel", () => {
     expect(n.availability).toBeNull();
     expect(n.free.pricingClass).toBe("unknown");
   });
+
+  it.each(["gemini-3.5-flash", "gemini-3.7-flash"])(
+    "does not use bundled pricing to confirm free access for %s",
+    (modelId) => {
+      const normalized = normalizeModel(mkModel(modelId));
+      expect(GEMINI_FREE_TIER[modelId]).toBeUndefined();
+      expect(normalized.isFree).toBe(false);
+      expect(normalized.availability).toBeNull();
+      expect(normalized.free.pricingClass).toBe("unknown");
+    },
+  );
 
   it("tolerates unexpected/extra fields without throwing", () => {
     const raw = mkModel("gemini-2.5-flash", {
@@ -210,19 +529,26 @@ describe("Gemini runGeminiCollector", () => {
   it("uses a live fetch when an apiKey + fetchImpl are supplied", async () => {
     const catalog = [mkModel("gemini-2.5-flash")];
     const report = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch(catalog) });
-    expect(report.status).toBe("success");
+    expect(report.status).toBe("partial");
     expect(report.modelsDiscovered).toBe(1);
-    expect(report.freeModels).toBe(1);
+    expect(report.freeModels).toBeGreaterThan(1);
     expect(report.warnings.some((w) => /snapshot/i.test(w))).toBe(false);
   });
 
-  it("links every imported route to all four official sources", async () => {
+  it("links routes to the exact-ID catalog, pricing, lifecycle, rate-limit, and billing sources", async () => {
     await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch(GEMINI_CATALOG_SNAPSHOT) });
     const routes = getDb()
       .prepare("SELECT id FROM availability WHERE provider_id = ? AND is_active = 1")
       .all(GEMINI_PROVIDER_ID);
     expect(routes.length).toBeGreaterThan(0);
-    const expectedSources = [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
+    const expectedSources = [
+      GEMINI_SOURCE_CATALOG_ID,
+      GEMINI_SOURCE_CATALOG_API_ID,
+      GEMINI_SOURCE_PRICING_ID,
+      GEMINI_SOURCE_DEPRECATIONS_ID,
+      GEMINI_SOURCE_RATELIMITS_ID,
+      GEMINI_SOURCE_BILLING_ID,
+    ];
     for (const row of routes) {
       if (typeof row.id !== "string") continue;
       const linked = getDb()
@@ -244,7 +570,7 @@ describe("Gemini runGeminiCollector", () => {
     // The collector_runs table should have two runs.
     const runs = getDb().prepare("SELECT COUNT(*) AS c FROM collector_runs WHERE collector = ?").get(GEMINI_PROVIDER_ID);
     expect(countValue(runs)).toBe(2);
-    expect(r1.status).toBe("success");
+    expect(r1.status).toBe("partial");
   });
 
   it("adds a new free model discovered in a later run", async () => {
@@ -255,44 +581,53 @@ describe("Gemini runGeminiCollector", () => {
     expect(r2.freeRoutesAdded).toBe(1);
   });
 
-  it("removes a free route when the model disappears from the catalog", async () => {
-    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
+  it("removes a non-target free route when it disappears from the successful catalog", async () => {
+    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.0-flash")]) });
     // Run again with an empty catalog (model gone).
     const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([]) });
-    expect(r2.removedFreeRoutes).toContain("gemini-2.5-flash__google");
-    const row = requiredRow(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?").get("gemini-2.5-flash__google"));
+    expect(r2.removedFreeRoutes).toContain("gemini-2.0-flash__google");
+    const row = requiredRow(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?").get("gemini-2.0-flash__google"));
     expect(row.is_active).toBe(0);
     expect(row.status).toBe("unavailable");
   });
 
-  it("marks a route removed with a 'became paid' reason when it leaves the free tier", async () => {
-    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
-    // Simulate the model leaving the free tier (still present in catalog).
-    const prev = GEMINI_FREE_TIER["gemini-2.5-flash"];
-    delete GEMINI_FREE_TIER["gemini-2.5-flash"];
-    try {
-      const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
-      expect(r2.removedFreeRoutes).toContain("gemini-2.5-flash__google");
-      const chg = requiredRow(getDb()
-        .prepare("SELECT * FROM change_history WHERE entity_id = ? AND field_changed = 'removed' ORDER BY detected_at DESC LIMIT 1")
-        .get("gemini-2.5-flash__google"));
-      expect(chg.notes).toMatch(/no longer free|paid/i);
-    } finally {
-      GEMINI_FREE_TIER["gemini-2.5-flash"] = prev;
-    }
+  it("withholds a formerly free route as unknown when exact-ID published pricing changes", async () => {
+    const modelId = "gemini-2.5-flash-lite";
+    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel(modelId)]) });
+    const docs = defaultGeminiDocs();
+    const paidPricing = docs.pricingMarkdown.replace(
+      pricingSection(modelId),
+      pricingSection(modelId, "$0.10 per million tokens", "$0.40 per million tokens"),
+    );
+    const r2 = await runGeminiCollector({
+      apiKey: "k",
+      fetchImpl: catalogFetch([mkModel(modelId)], { pricingMarkdown: paidPricing }),
+    });
+    expect(r2.removedFreeRoutes).toContain(`${modelId}__google`);
+    const row = requiredRow(getDb()
+      .prepare("SELECT is_active, status, verification_notes FROM availability WHERE id = ?")
+      .get(`${modelId}__google`));
+    expect(row.is_active).toBe(0);
+    expect(row.status).toBe("unknown");
+    expect(row.verification_notes).toMatch(/may remain available as a paid route/i);
+    const change = requiredRow(getDb()
+      .prepare("SELECT field_changed FROM change_history WHERE entity_id = ? ORDER BY rowid DESC LIMIT 1")
+      .get(`${modelId}__google`));
+    expect(change.field_changed).toBe("free_route_withheld");
   });
 
   it("records a rate-limit change when the published TPM changes", async () => {
-    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
-    const prev = GEMINI_FREE_TIER["gemini-2.5-flash"];
-    GEMINI_FREE_TIER["gemini-2.5-flash"] = { ...prev, tpm: 12345 };
+    const modelId = "gemini-2.0-flash";
+    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel(modelId)]) });
+    const prev = GEMINI_FREE_TIER[modelId];
+    GEMINI_FREE_TIER[modelId] = { ...prev, tpm: 12345 };
     try {
-      const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
-      expect(r2.changedFreeRoutes.some((c) => c.id === "gemini-2.5-flash__google")).toBe(true);
-      const row = requiredRow(getDb().prepare("SELECT rate_limit_tpm FROM availability WHERE id = ?").get("gemini-2.5-flash__google"));
+      const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel(modelId)]) });
+      expect(r2.changedFreeRoutes.some((c) => c.id === `${modelId}__google`)).toBe(true);
+      const row = requiredRow(getDb().prepare("SELECT rate_limit_tpm FROM availability WHERE id = ?").get(`${modelId}__google`));
       expect(row.rate_limit_tpm).toBe(12345);
     } finally {
-      GEMINI_FREE_TIER["gemini-2.5-flash"] = prev;
+      GEMINI_FREE_TIER[modelId] = prev;
     }
   });
 
@@ -336,11 +671,16 @@ describe("Gemini runGeminiCollector", () => {
     expect(countValue(rows)).toBe(0);
   });
 
-  it("treats an empty catalog as a removal sweep (not an error)", async () => {
-    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
+  it("treats an empty catalog as a removal sweep for legacy routes, while retaining documented Gemini IDs", async () => {
+    await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.0-flash")]) });
     const r2 = await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([]) });
-    expect(r2.status).toBe("success");
-    expect(r2.removedFreeRoutes).toContain("gemini-2.5-flash__google");
+    expect(r2.status).toBe("partial");
+    expect(r2.removedFreeRoutes).toContain("gemini-2.0-flash__google");
+    const alias = requiredRow(getDb()
+      .prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get("gemini-2.5-flash__google"));
+    expect(alias.is_active).toBe(1);
+    expect(alias.status).toBe("available");
   });
 
   it("handles malformed catalog responses by recording a failed run", async () => {
@@ -356,5 +696,308 @@ describe("Gemini runGeminiCollector", () => {
     const rows = getDb().prepare("SELECT COUNT(*) AS c FROM availability WHERE provider_id = ? AND data_origin = 'live_collector'").get(GEMINI_PROVIDER_ID);
     expect(countValue(rows)).toBe(0);
     expect(report.newFreeRoutes.length).toBeGreaterThan(0);
+  });
+});
+
+describe("Gemini official evidence refresh", () => {
+  beforeEach(() => resetDb());
+  afterEach(() => resetDb());
+
+  it("records current exact-ID catalog, pricing, and lifecycle evidence for all eight routes", async () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const report = await runGeminiCollector({
+      apiKey: "mock-key",
+      now,
+      fetchImpl: catalogFetch([
+        mkModel("gemini-2.5-flash-lite"),
+        mkModel("gemini-3.6-flash"),
+      ]),
+    });
+    expect(report.status).toBe("partial");
+
+    const db = getDb();
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      const availabilityId = `${modelId}__google`;
+      const claims = db.prepare(
+        `SELECT claim_key, value_json, source_id, observed_at, freshness_ttl_ms, source_url
+           FROM availability_claim_evidence
+          WHERE availability_id = ? ORDER BY claim_key`,
+      ).all(availabilityId);
+      expect(claims.map((claim) => claim.claim_key)).toEqual(["catalog_listing", "lifecycle", "pricing"]);
+      for (const claim of claims) {
+        expect(claim.observed_at).toBe(now.toISOString());
+        expect(claim.freshness_ttl_ms).toBe(GEMINI_CLAIM_TTL_MS);
+        expect(claim.source_url).toMatch(/^https:\/\/(generativelanguage\.googleapis\.com|aistudio\.google\.com)/);
+      }
+    }
+
+    const aliasListing = JSON.parse(requiredRow(db.prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+    ).get("gemini-2.5-flash__google")).value_json as string);
+    expect(aliasListing).toMatchObject({ exactModelId: "gemini-2.5-flash", listed: false });
+
+    const aliasPricing = JSON.parse(requiredRow(db.prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+    ).get("gemini-2.5-flash__google")).value_json as string);
+    expect(aliasPricing).toMatchObject({
+      classification: "free_tier_via_redirect",
+      pricingBasis: "documented_alias",
+      pricingModelId: "gemini-3.5-flash-lite",
+    });
+
+    const noTransferPricing = JSON.parse(requiredRow(db.prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+    ).get("gemini-3.5-flash__google")).value_json as string);
+    expect(noTransferPricing).toMatchObject({
+      classification: "unknown",
+      publishedFreeTier: false,
+    });
+
+    const restricted = requiredRow(db.prepare(
+      "SELECT is_active, status FROM availability WHERE id = ?",
+    ).get("gemini-2.5-flash-lite__google"));
+    expect(restricted).toMatchObject({ is_active: 1, status: "limited" });
+
+    const scheduledLifecycle = JSON.parse(requiredRow(db.prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+    ).get("gemini-3.1-flash-lite__google")).value_json as string);
+    expect(scheduledLifecycle).toMatchObject({
+      status: "scheduled_shutdown",
+      shutdownDate: "May 7, 2027",
+    });
+
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      const linked = db.prepare(
+        "SELECT source_id FROM availability_sources WHERE availability_id = ?",
+      ).all(`${modelId}__google`).map((row) => row.source_id);
+      expect(linked).toContain(GEMINI_SOURCE_CATALOG_API_ID);
+      expect(linked).toContain(GEMINI_SOURCE_PRICING_ID);
+      expect(linked).toContain(GEMINI_SOURCE_DEPRECATIONS_ID);
+    }
+  });
+
+  it("keeps a documented API alias active when the project catalog omits its exact ID", async () => {
+    await runGeminiCollector({
+      apiKey: "mock-key",
+      fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]),
+    });
+    const next = await runGeminiCollector({
+      apiKey: "mock-key",
+      fetchImpl: catalogFetch([]),
+    });
+    expect(next.status).toBe("partial");
+
+    const route = requiredRow(getDb().prepare(
+      "SELECT is_active, status FROM availability WHERE id = ?",
+    ).get("gemini-2.5-flash__google"));
+    expect(route).toMatchObject({ is_active: 1, status: "available" });
+    const listing = JSON.parse(requiredRow(getDb().prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
+    ).get("gemini-2.5-flash__google")).value_json as string);
+    expect(listing.listed).toBe(false);
+  });
+
+  it("withholds an exact route as unknown when a complete docs response lacks its pricing", async () => {
+    const docs = defaultGeminiDocs();
+    const pricingMarkdown = docs.pricingMarkdown.replace(pricingSection("gemini-3.6-flash"), "");
+    const now = new Date();
+    const report = await runGeminiCollector({
+      apiKey: "mock-key",
+      now,
+      fetchImpl: catalogFetch([
+        mkModel("gemini-3.6-flash"),
+        mkModel("gemini-3.5-flash-lite"),
+      ], { pricingMarkdown }),
+    });
+    expect(report.status).toBe("partial");
+    expect(report.warnings.join(" ")).toContain("gemini-3.6-flash");
+
+    const db = getDb();
+    expect(db.prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get("gemini-3.6-flash__google")).toMatchObject({ is_active: 0, status: "unknown" });
+    expect(db.prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get("gemini-3.5-flash-lite__google")).toMatchObject({ is_active: 1, status: "available" });
+    expect(db.prepare(
+      "SELECT COUNT(*) AS c FROM availability_claim_evidence WHERE availability_id = ?",
+    ).get("gemini-3.6-flash__google")).toMatchObject({ c: 3 });
+    const pricingClaim = requiredRow(db.prepare(
+      "SELECT value_json, observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+    ).get("gemini-3.6-flash__google"));
+    expect(JSON.parse(pricingClaim.value_json as string)).toMatchObject({
+      classification: "unknown",
+      publishedFreeTier: false,
+    });
+    expect(pricingClaim.observed_at).toBe(now.toISOString());
+  });
+
+  it("retains an unevaluable pricing observation while independently refreshing catalog and lifecycle claims", async () => {
+    const modelId = "gemini-2.5-flash-lite";
+    const firstObservedAt = new Date(Date.now() - 30 * 60_000);
+    await runGeminiCollector({
+      apiKey: "mock-key",
+      now: firstObservedAt,
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+    });
+    const db = getDb();
+    const beforeClaims = db.prepare(
+      "SELECT claim_key, value_json, observed_at, freshness_ttl_ms FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all(`${modelId}__google`);
+    const beforeAvailability = db.prepare(
+      "SELECT is_active, status, last_verified_at FROM availability WHERE id = ?",
+    ).get(`${modelId}__google`);
+
+    const refreshedAt = new Date();
+    const partial = await runGeminiCollector({
+      apiKey: "mock-key",
+      now: refreshedAt,
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+      officialDocsFetchImpl: docsFetchFailing("pricing"),
+      maxRetries: 0,
+    });
+    expect(partial.status).toBe("partial");
+    expect(partial.warnings.join(" ")).toContain("pricing: mock pricing docs outage");
+    const afterClaims = db.prepare(
+      "SELECT claim_key, value_json, observed_at, freshness_ttl_ms FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all(`${modelId}__google`);
+    const beforeByKey = new Map(beforeClaims.map((claim) => [claim.claim_key, claim]));
+    const afterByKey = new Map(afterClaims.map((claim) => [claim.claim_key, claim]));
+    expect(afterByKey.get("pricing")).toEqual(beforeByKey.get("pricing"));
+    expect(afterByKey.get("catalog_listing")?.observed_at).toBe(refreshedAt.toISOString());
+    expect(afterByKey.get("lifecycle")?.observed_at).toBe(refreshedAt.toISOString());
+    expect(db.prepare(
+      "SELECT is_active, status, last_verified_at FROM availability WHERE id = ?",
+    ).get(`${modelId}__google`)).toEqual(beforeAvailability);
+  });
+
+  it("does not extend an expired unevaluable claim while refreshing other claims", async () => {
+    const modelId = "gemini-2.5-flash-lite";
+    const now = new Date();
+    const oldObservation = new Date(now.getTime() - GEMINI_CLAIM_TTL_MS - 60_000);
+    await runGeminiCollector({
+      apiKey: "mock-key",
+      now: oldObservation,
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+    });
+    const route = getModelView(modelId)?.routes.find((item) => item.availability.providerId === GEMINI_PROVIDER_ID);
+    expect(route?.claimEvidence.every((claim) => claim.freshness === "stale")).toBe(true);
+    expect(route?.freshness).toBe("stale");
+    const before = getDb().prepare(
+      "SELECT claim_key, observed_at FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all(`${modelId}__google`);
+
+    const failed = await runGeminiCollector({
+      apiKey: "mock-key",
+      now,
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+      officialDocsFetchImpl: docsFetchFailing("pricing"),
+      maxRetries: 0,
+    });
+    expect(failed.status).toBe("partial");
+    const after = getDb().prepare(
+      "SELECT claim_key, observed_at FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all(`${modelId}__google`);
+    expect(after.find((claim) => claim.claim_key === "pricing")?.observed_at)
+      .toBe(before.find((claim) => claim.claim_key === "pricing")?.observed_at);
+    expect(after.find((claim) => claim.claim_key === "catalog_listing")?.observed_at)
+      .toBe(now.toISOString());
+    expect(after.find((claim) => claim.claim_key === "lifecycle")?.observed_at)
+      .toBe(now.toISOString());
+    const staleRoute = getModelView(modelId)?.routes.find((item) => item.availability.providerId === GEMINI_PROVIDER_ID);
+    expect(staleRoute?.freshness).toBe("stale");
+  });
+
+  it("preserves human verification and history when automated pricing no longer confirms free access", async () => {
+    const modelId = "gemini-2.5-flash-lite";
+    const availabilityId = `${modelId}__google`;
+    await runGeminiCollector({
+      apiKey: "mock-key",
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+    });
+    const db = getDb();
+    db.prepare(
+      `UPDATE availability
+          SET data_origin='production', verification_method='manual',
+              verification_confidence='verified', verified_by='human-reviewer'
+        WHERE id=?`,
+    ).run(availabilityId);
+    db.prepare(
+      `INSERT INTO verification_history
+        (id, availability_id, model_id, provider_id, verified_by, verified_at,
+         previous_confidence, previous_status, new_confidence, new_status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "gemini-human-review",
+      availabilityId,
+      modelId,
+      GEMINI_PROVIDER_ID,
+      "human-reviewer",
+      "2026-12-01",
+      "likely",
+      "available",
+      "verified",
+      "available",
+      "Human review before automated pricing refresh.",
+    );
+    const historyBefore = countValue(db.prepare(
+      "SELECT COUNT(*) AS c FROM verification_history WHERE availability_id = ? AND verified_by = 'collector:google'",
+    ).get(availabilityId));
+
+    const docs = defaultGeminiDocs();
+    const pricingMarkdown = docs.pricingMarkdown.replace(
+      pricingSection(modelId),
+      pricingSection(modelId, "$0.10 per million tokens", "$0.40 per million tokens"),
+    );
+    const report = await runGeminiCollector({
+      apiKey: "mock-key",
+      fetchImpl: catalogFetch([mkModel(modelId)], { pricingMarkdown }),
+    });
+    expect(report.removedFreeRoutes).toContain(availabilityId);
+    expect(db.prepare(
+      `SELECT is_active, status, data_origin, verification_method,
+              verification_confidence, verified_by
+         FROM availability WHERE id=?`,
+    ).get(availabilityId)).toEqual({
+      is_active: 0,
+      status: "unknown",
+      data_origin: "production",
+      verification_method: "manual",
+      verification_confidence: "verified",
+      verified_by: "human-reviewer",
+    });
+    expect(db.prepare(
+      "SELECT COUNT(*) AS c FROM verification_history WHERE id = 'gemini-human-review'",
+    ).get()).toMatchObject({ c: 1 });
+    expect(countValue(db.prepare(
+      "SELECT COUNT(*) AS c FROM verification_history WHERE availability_id = ? AND verified_by = 'collector:google'",
+    ).get(availabilityId))).toBe(historyBefore + 1);
+  });
+
+  it("only marks an explicitly shut-down route unavailable; future shutdown dates stay limited/current", async () => {
+    const modelId = "gemini-3.1-flash-lite";
+    const futureRun = await runGeminiCollector({
+      apiKey: "mock-key",
+      now: new Date("2026-12-06T00:00:00.000Z"),
+      fetchImpl: catalogFetch([mkModel(modelId)]),
+    });
+    expect(futureRun.status).toBe("partial");
+    expect(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get(`${modelId}__google`)).toMatchObject({ is_active: 1, status: "available" });
+
+    const docs = defaultGeminiDocs();
+    const deprecationsMarkdown = docs.deprecationsMarkdown.replace(
+      `| \`${modelId}\` | February 20, 2026 | May 7, 2027 |`,
+      `| \`${modelId}\` | February 20, 2026 | May 7, 2027 — Shut down |`,
+    );
+    await runGeminiCollector({
+      apiKey: "mock-key",
+      now: new Date("2028-01-01T00:00:00.000Z"),
+      fetchImpl: catalogFetch([mkModel(modelId)], { deprecationsMarkdown }),
+    });
+    expect(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get(`${modelId}__google`)).toMatchObject({ is_active: 0, status: "unavailable" });
+    const lifecycle = JSON.parse(requiredRow(getDb().prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+    ).get(`${modelId}__google`)).value_json as string);
+    expect(lifecycle.status).toBe("shutdown");
   });
 });

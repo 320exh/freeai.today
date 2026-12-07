@@ -12,6 +12,7 @@ import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
 import { buildSetupSnippet } from "@/lib/setup-snippets";
 import type { AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
+import { formatGeminiLifecycle, formatGeminiPricing } from "@/lib/collectors/gemini-evidence";
 
 export const dynamic = "force-dynamic";
 
@@ -245,6 +246,8 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                               typeof value.exactModelId === "string" ? value.exactModelId : a.modelId;
                             const exactModelLabel = p.id === "openrouter"
                               ? "Exact OpenRouter model ID"
+                              : p.id === "google"
+                                ? "Exact Gemini model ID"
                               : "Exact provider model ID";
                             const reportedPrices =
                               value.reportedPrices && typeof value.reportedPrices === "object"
@@ -259,7 +262,9 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                 ? "Catalog listing"
                                 : observation.claimKey === "free_plan_inclusion"
                                   ? "Free Plan inclusion"
-                                  : "Published pricing";
+                                  : observation.claimKey === "lifecycle"
+                                    ? "Lifecycle"
+                                    : "Published pricing";
                             return (
                               <li key={observation.claimKey} className="flex flex-col gap-0.5">
                                 <div className="font-medium">
@@ -268,14 +273,20 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                 </div>
                                 <div>
                                   {exactModelLabel}: <span className="mono break-all">{exactModelId}</span>
-                                  {observation.claimKey === "catalog_listing" &&
-                                    ` · ${value.active === true
-                                      ? "active"
-                                      : value.active === false
-                                        ? "inactive"
-                                        : value.listed === true
-                                          ? "listed"
-                                          : "not listed"}`}
+                                  {observation.claimKey === "catalog_listing" && (
+                                    <>
+                                      {" · "}
+                                      {value.active === true
+                                        ? "active"
+                                        : value.active === false
+                                          ? "inactive"
+                                          : value.listed === true
+                                            ? "listed"
+                                            : "not listed"}
+                                      {p.id === "google" &&
+                                        ` · public docs ${value.publicDocsMentioned === true ? "mention this ID" : "do not mention this ID"}`}
+                                    </>
+                                  )}
                                   {observation.claimKey === "free_plan_inclusion" &&
                                     ` · ${value.included === true ? "included" : "not included"}`}
                                 </div>
@@ -291,8 +302,27 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                 )}
                                 {observation.claimKey === "pricing" && (
                                   <div className="text-[var(--fg-dim)]">
-                                    Classification: {typeof value.classification === "string" ? value.classification : "unknown"}
-                                    {reportedPrices ? ` · Reported prices: ${reportedPrices}` : ""}
+                                    {p.id === "google"
+                                      ? formatGeminiPricing(value)
+                                      : `Classification: ${typeof value.classification === "string" ? value.classification : "unknown"}`}
+                                    {p.id === "google" && (
+                                      <>
+                                        {typeof value.pricingModelId === "string" &&
+                                          ` · Price basis ID: ${value.pricingModelId}`}
+                                        {typeof value.input === "string" && ` · Input: ${value.input}`}
+                                        {typeof value.output === "string" && ` · Output: ${value.output}`}
+                                      </>
+                                    )}
+                                    {p.id !== "google" && reportedPrices ? ` · Reported prices: ${reportedPrices}` : ""}
+                                  </div>
+                                )}
+                                {observation.claimKey === "lifecycle" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    {formatGeminiLifecycle(value)}
+                                    {typeof value.shutdownDate === "string" &&
+                                      value.status !== "scheduled_shutdown" &&
+                                      ` · ${value.status === "deprecated_alias" ? "Published lifecycle date" : "Shutdown date"}: ${value.shutdownDate}`}
+                                    {typeof value.accessRestriction === "string" && ` · ${value.accessRestriction}`}
                                   </div>
                                 )}
                                 <div>
@@ -309,9 +339,9 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                           })}
                         </ul>
                         <p className="text-[11.5px] leading-relaxed">
-                          Catalog and plan/pricing observations do not establish inference success, uptime,
-                          account-specific eligibility, payment requirements, or billing state. Published limits
-                          may not match account-specific limits.
+                          {p.id === "google"
+                            ? "Published Free tier pricing, a public lifecycle notice, and an exact-ID API catalog listing are separate observations. None establishes this project's eligibility, billing state, quota, or successful inference."
+                            : "Catalog and plan/pricing observations do not establish inference success, uptime, account-specific eligibility, payment requirements, or billing state. Published limits may not match account-specific limits."}
                         </p>
                       </div>
                     )}
@@ -378,7 +408,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           <SectionHead
             title="Free access not confirmed"
             count={m.withheldRoutes.length}
-            desc="A complete Groq refresh no longer supports these as current free routes. Unknown does not mean paid or unavailable."
+            desc="Current evidence does not support presenting these as confirmed free routes. Unknown does not mean paid or unavailable."
           />
           <ul className="sheet ruled overflow-hidden">
             {m.withheldRoutes.map(({ availability: a, provider: p, claimEvidence }) => (
@@ -401,21 +431,40 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       ? "Catalog listing"
                       : observation.claimKey === "free_plan_inclusion"
                         ? "Free Plan inclusion"
-                        : observation.claimKey;
+                        : observation.claimKey === "lifecycle"
+                          ? "Lifecycle"
+                          : "Published pricing";
                     const claimValue = observation.claimKey === "catalog_listing"
-                      ? value.active === true ? "active" : value.listed === true ? "inactive" : "not listed"
-                      : value.included === true ? "included" : "not included";
+                      ? value.active === true
+                        ? "active"
+                        : value.listed === true
+                          ? "listed"
+                          : p.id === "google"
+                            ? "not listed (not proof of unavailability)"
+                            : "not listed"
+                      : observation.claimKey === "free_plan_inclusion"
+                        ? value.included === true ? "included" : "not included"
+                        : observation.claimKey === "lifecycle"
+                          ? formatGeminiLifecycle(value)
+                          : p.id === "google"
+                            ? formatGeminiPricing(value)
+                            : "not included";
                     return (
-                      <li key={observation.claimKey}>
+                      <li key={observation.claimKey} className="flex flex-col gap-0.5">
                         {claimLabel}: {claimValue} · {observation.freshness === "current" ? "current observation" : "expired observation"}
-                        {" · "}
                         <a href={observation.sourceUrl} target="_blank" rel="noreferrer" className="link">
                           {observation.sourceTitle ?? observation.sourceUrl}
                         </a>
+                        <span className="text-[var(--fg-mute)]">
+                          Observed {formatEvidenceDate(observation.observedAt)} · Expires {formatEvidenceDate(observation.expiresAt)}
+                        </span>
                       </li>
                     );
                   })}
                 </ul>
+                <p className="text-[11.5px] text-[var(--fg-mute)]">
+                  Published pricing is not project eligibility; no inference probe or billing-state check was performed.
+                </p>
               </li>
             ))}
           </ul>

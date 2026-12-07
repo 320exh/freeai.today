@@ -744,6 +744,48 @@ function routeFreshnessWithClaims(
   }
 
   if (
+    availability.providerId === "google" &&
+    availability.dataOrigin === "live_collector" &&
+    availability.collectionMode === "live" &&
+    ["likely", "live_verified"].includes(base)
+  ) {
+    const exactModelId = availability.modelId;
+    const listing = byKey.get("catalog_listing");
+    const listingValue = listing?.value as
+      | { exactModelId?: unknown; listed?: unknown }
+      | null;
+    const pricing = byKey.get("pricing");
+    const pricingValue = pricing?.value as
+      | { exactModelId?: unknown; publishedFreeTier?: unknown }
+      | null;
+    const lifecycle = byKey.get("lifecycle");
+    const lifecycleValue = lifecycle?.value as
+      | { exactModelId?: unknown; status?: unknown }
+      | null;
+    const lifecycleIsServed = [
+      "current",
+      "current_restricted",
+      "scheduled_shutdown",
+      "deprecated_alias",
+    ].includes(String(lifecycleValue?.status));
+    const catalogListed = listingValue?.listed === true;
+
+    if (
+      listing?.freshness !== "current" ||
+      listingValue?.exactModelId !== exactModelId ||
+      pricing?.freshness !== "current" ||
+      pricingValue?.exactModelId !== exactModelId ||
+      pricingValue.publishedFreeTier !== true ||
+      lifecycle?.freshness !== "current" ||
+      lifecycleValue?.exactModelId !== exactModelId ||
+      (!catalogListed && !lifecycleIsServed)
+    ) {
+      return "stale";
+    }
+    return base;
+  }
+
+  if (
     availability.dataOrigin !== "live_collector" ||
     availability.collectionMode !== "live" ||
     !["likely", "live_verified"].includes(base)
@@ -1018,17 +1060,17 @@ export function getModelView(id: string): (
   const historyGraph = loadGraph(true);
   const withheldRoutes = (historyGraph.availByModel.get(id) ?? []).flatMap((availability) => {
     if (
-      availability.providerId !== "groq" ||
+      (availability.providerId !== "groq" && availability.providerId !== "google") ||
       availability.isActive ||
       availability.status !== "unknown"
     ) {
       return [];
     }
     const claimEvidence = historyGraph.claimEvidenceByAvail.get(availability.id) ?? [];
-    if (
-      !claimEvidence.some((observation) => observation.claimKey === "catalog_listing") ||
-      !claimEvidence.some((observation) => observation.claimKey === "free_plan_inclusion")
-    ) {
+    const requiredClaims = availability.providerId === "google"
+      ? ["catalog_listing", "pricing", "lifecycle"]
+      : ["catalog_listing", "free_plan_inclusion"];
+    if (!requiredClaims.every((claimKey) => claimEvidence.some((observation) => observation.claimKey === claimKey))) {
       return [];
     }
     const provider = historyGraph.providerMap.get(availability.providerId);
