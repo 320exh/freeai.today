@@ -105,6 +105,17 @@ function catalogFetch(
   });
 }
 
+function docsFetchFailing(
+  source: "models" | "pricing" | "deprecations",
+  docs: Partial<GeminiDocsFixture> = {},
+): FetchLike {
+  const fallback = catalogFetch([], docs);
+  return async (url, init) => {
+    if (url.includes(`${source}.md`)) throw new Error(`mock ${source} docs outage`);
+    return fallback(url, init);
+  };
+}
+
 function throwingFetch(err: Error): FetchLike {
   return async () => {
     throw err;
@@ -192,6 +203,44 @@ describe("Gemini exact-ID official evidence parsing", () => {
       status: "scheduled_shutdown",
       shutdownDate: "May 7, 2027",
     });
+    expect(result.evidenceByModelId.get("gemini-3.1-flash-lite")?.evaluatedClaims).toEqual({
+      catalogListing: true,
+      pricing: true,
+      lifecycle: true,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.pricing).toMatchObject({
+      status: "unknown",
+      pricingModelId: null,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(true);
+  });
+
+  it("does not evaluate claim absence from short or structurally incomplete docs", () => {
+    const docs = defaultGeminiDocs();
+    const result = buildGeminiOfficialEvidence({
+      modelIds: ["gemini-3.5-flash"],
+      apiCatalogIds: new Set(),
+      modelsMarkdown: docs.modelsMarkdown,
+      pricingMarkdown: "# Gemini API pricing\nInput price\nOutput price",
+      deprecationsMarkdown: docs.deprecationsMarkdown,
+    });
+    expect(result.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(false);
+
+    const malformedExactSection = `${docs.pricingMarkdown}
+## Pricing for \`gemini-3.5-flash\`
+* Input price
+  * undocumented
+* Output price
+  * undocumented
+`;
+    const malformed = buildGeminiOfficialEvidence({
+      modelIds: ["gemini-3.5-flash"],
+      apiCatalogIds: new Set(),
+      modelsMarkdown: docs.modelsMarkdown,
+      pricingMarkdown: malformedExactSection,
+      deprecationsMarkdown: docs.deprecationsMarkdown,
+    });
+    expect(malformed.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(false);
   });
 
   it("does not transfer replacement pricing to aliases without explicit rate language", () => {
@@ -422,6 +471,17 @@ describe("Gemini normalizeModel", () => {
     expect(n.availability).toBeNull();
     expect(n.free.pricingClass).toBe("unknown");
   });
+
+  it.each(["gemini-3.5-flash", "gemini-3.7-flash"])(
+    "does not use bundled pricing to confirm free access for %s",
+    (modelId) => {
+      const normalized = normalizeModel(mkModel(modelId));
+      expect(GEMINI_FREE_TIER[modelId]).toBeUndefined();
+      expect(normalized.isFree).toBe(false);
+      expect(normalized.availability).toBeNull();
+      expect(normalized.free.pricingClass).toBe("unknown");
+    },
+  );
 
   it("tolerates unexpected/extra fields without throwing", () => {
     const raw = mkModel("gemini-2.5-flash", {
@@ -740,8 +800,10 @@ describe("Gemini official evidence refresh", () => {
   it("withholds an exact route as unknown when a complete docs response lacks its pricing", async () => {
     const docs = defaultGeminiDocs();
     const pricingMarkdown = docs.pricingMarkdown.replace(pricingSection("gemini-3.6-flash"), "");
+    const now = new Date();
     const report = await runGeminiCollector({
       apiKey: "mock-key",
+      now,
       fetchImpl: catalogFetch([
         mkModel("gemini-3.6-flash"),
         mkModel("gemini-3.5-flash-lite"),
@@ -758,39 +820,56 @@ describe("Gemini official evidence refresh", () => {
     expect(db.prepare(
       "SELECT COUNT(*) AS c FROM availability_claim_evidence WHERE availability_id = ?",
     ).get("gemini-3.6-flash__google")).toMatchObject({ c: 3 });
+    const pricingClaim = requiredRow(db.prepare(
+      "SELECT value_json, observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+    ).get("gemini-3.6-flash__google"));
+    expect(JSON.parse(pricingClaim.value_json as string)).toMatchObject({
+      classification: "unknown",
+      publishedFreeTier: false,
+    });
+    expect(pricingClaim.observed_at).toBe(now.toISOString());
   });
 
-  it("does not refresh evidence or availability if any official document source fails", async () => {
+  it("retains an unevaluable pricing observation while independently refreshing catalog and lifecycle claims", async () => {
     const modelId = "gemini-2.5-flash-lite";
+    const firstObservedAt = new Date(Date.now() - 30 * 60_000);
     await runGeminiCollector({
       apiKey: "mock-key",
+      now: firstObservedAt,
       fetchImpl: catalogFetch([mkModel(modelId)]),
     });
     const db = getDb();
     const beforeClaims = db.prepare(
-      "SELECT claim_key, value_json, observed_at FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+      "SELECT claim_key, value_json, observed_at, freshness_ttl_ms FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
     ).all(`${modelId}__google`);
     const beforeAvailability = db.prepare(
       "SELECT is_active, status, last_verified_at FROM availability WHERE id = ?",
     ).get(`${modelId}__google`);
 
-    const failed = await runGeminiCollector({
+    const refreshedAt = new Date();
+    const partial = await runGeminiCollector({
       apiKey: "mock-key",
+      now: refreshedAt,
       fetchImpl: catalogFetch([mkModel(modelId)]),
-      officialDocsFetchImpl: throwingFetch(new Error("mock docs outage")),
+      officialDocsFetchImpl: docsFetchFailing("pricing"),
       maxRetries: 0,
     });
-    expect(failed.status).toBe("failed");
-    expect(failed.errorMessage).toMatch(/mock docs outage/);
-    expect(db.prepare(
-      "SELECT claim_key, value_json, observed_at FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
-    ).all(`${modelId}__google`)).toEqual(beforeClaims);
+    expect(partial.status).toBe("partial");
+    expect(partial.warnings.join(" ")).toContain("pricing: mock pricing docs outage");
+    const afterClaims = db.prepare(
+      "SELECT claim_key, value_json, observed_at, freshness_ttl_ms FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all(`${modelId}__google`);
+    const beforeByKey = new Map(beforeClaims.map((claim) => [claim.claim_key, claim]));
+    const afterByKey = new Map(afterClaims.map((claim) => [claim.claim_key, claim]));
+    expect(afterByKey.get("pricing")).toEqual(beforeByKey.get("pricing"));
+    expect(afterByKey.get("catalog_listing")?.observed_at).toBe(refreshedAt.toISOString());
+    expect(afterByKey.get("lifecycle")?.observed_at).toBe(refreshedAt.toISOString());
     expect(db.prepare(
       "SELECT is_active, status, last_verified_at FROM availability WHERE id = ?",
     ).get(`${modelId}__google`)).toEqual(beforeAvailability);
   });
 
-  it("does not extend expired claims after a failed refresh", async () => {
+  it("does not extend an expired unevaluable claim while refreshing other claims", async () => {
     const modelId = "gemini-2.5-flash-lite";
     const now = new Date();
     const oldObservation = new Date(now.getTime() - GEMINI_CLAIM_TTL_MS - 60_000);
@@ -808,14 +887,23 @@ describe("Gemini official evidence refresh", () => {
 
     const failed = await runGeminiCollector({
       apiKey: "mock-key",
+      now,
       fetchImpl: catalogFetch([mkModel(modelId)]),
-      officialDocsFetchImpl: throwingFetch(new Error("temporary docs failure")),
+      officialDocsFetchImpl: docsFetchFailing("pricing"),
       maxRetries: 0,
     });
-    expect(failed.status).toBe("failed");
-    expect(getDb().prepare(
+    expect(failed.status).toBe("partial");
+    const after = getDb().prepare(
       "SELECT claim_key, observed_at FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
-    ).all(`${modelId}__google`)).toEqual(before);
+    ).all(`${modelId}__google`);
+    expect(after.find((claim) => claim.claim_key === "pricing")?.observed_at)
+      .toBe(before.find((claim) => claim.claim_key === "pricing")?.observed_at);
+    expect(after.find((claim) => claim.claim_key === "catalog_listing")?.observed_at)
+      .toBe(now.toISOString());
+    expect(after.find((claim) => claim.claim_key === "lifecycle")?.observed_at)
+      .toBe(now.toISOString());
+    const staleRoute = getModelView(modelId)?.routes.find((item) => item.availability.providerId === GEMINI_PROVIDER_ID);
+    expect(staleRoute?.freshness).toBe("stale");
   });
 
   it("preserves human verification and history when automated pricing no longer confirms free access", async () => {

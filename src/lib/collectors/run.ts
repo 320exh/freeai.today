@@ -616,6 +616,12 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
         fetchImpl: opts.officialDocsFetchImpl ?? opts.fetchImpl,
         signal: opts.signal,
       });
+      if (documents.sourceErrors.length > 0) {
+        report.status = "partial";
+        report.warnings.push(
+          `Some official Gemini sources could not be fetched: ${documents.sourceErrors.join("; ")}. Claims from those sources are retained without extending their observation or expiry.`,
+        );
+      }
       officialEvidence = buildGeminiOfficialEvidence({
         modelIds: GEMINI_EVIDENCE_MODEL_IDS,
         apiCatalogIds,
@@ -624,10 +630,16 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
         deprecationsMarkdown: documents.deprecationsMarkdown,
         now,
       });
+      if (officialEvidence.unconfirmedModelIds.length > 0) {
+        report.status = "partial";
+        report.warnings.push(
+          `Free-tier pricing or lifecycle remains unknown for ${officialEvidence.unconfirmedModelIds.length} exact route ID(s): ${officialEvidence.unconfirmedModelIds.join(", ")}. Unconfirmed free routes will be withheld as unknown, not marked unavailable.`,
+        );
+      }
       if (officialEvidence.incompleteModelIds.length > 0) {
         report.status = "partial";
         report.warnings.push(
-          `Official Gemini evidence is incomplete for ${officialEvidence.incompleteModelIds.length} exact route ID(s): ${officialEvidence.incompleteModelIds.join(", ")}. Unconfirmed free routes will be withheld as unknown, not marked unavailable.`,
+          `Official Gemini claims could not be evaluated for ${officialEvidence.incompleteModelIds.length} exact route ID(s): ${officialEvidence.incompleteModelIds.join(", ")}. Their prior observations and expiries are retained.`,
         );
       }
     } catch (err) {
@@ -696,9 +708,11 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
       if (evidence) {
         const canConfirmServing =
-          apiCatalogIds.has(modelId) || isGeminiLifecycleServed(evidence.lifecycle);
+          apiCatalogIds.has(modelId) ||
+          (evidence.evaluatedClaims.lifecycle && isGeminiLifecycleServed(evidence.lifecycle));
         if (
-          isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle) ||
+          (evidence.evaluatedClaims.lifecycle &&
+            isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle)) ||
           (normalizedModel.isFree && !canConfirmServing)
         ) {
           normalizedModel.isFree = false;
@@ -707,11 +721,13 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
             isFree: false,
             pricingClass: "unknown",
             accessType: "direct_api",
-            reason: isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle)
+            reason: evidence.evaluatedClaims.lifecycle &&
+              isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle)
               ? "Google explicitly documents this exact model ID as shut down."
               : "Published pricing does not establish that this exact ID is currently served; catalog absence alone is not treated as unavailability.",
           };
         } else if (
+          evidence.evaluatedClaims.lifecycle &&
           evidence.lifecycle.status === "current_restricted" &&
           normalizedModel.availability
         ) {
@@ -865,8 +881,24 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
       report.removedFreeRoutes.push(currentId);
     } else {
       const routeStillServed =
-        apiCatalogIds.has(extId) || (!!evidence && isGeminiLifecycleServed(evidence.lifecycle));
-      const isShutdown = !!evidence && isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle);
+        apiCatalogIds.has(extId) ||
+        (!!evidence && evidence.evaluatedClaims.lifecycle && isGeminiLifecycleServed(evidence.lifecycle));
+      const isShutdown = !!evidence &&
+        evidence.evaluatedClaims.lifecycle &&
+        isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle);
+      if (
+        evidence &&
+        !isShutdown &&
+        (!evidence.evaluatedClaims.pricing ||
+          (!evidence.evaluatedClaims.lifecycle &&
+            evidence.pricing.status === "free" &&
+            !apiCatalogIds.has(extId)))
+      ) {
+        // A failed or structurally incomplete source does not turn its last
+        // observation into a negative one. The final evidence pass below
+        // refreshes only independently evaluated claims.
+        continue;
+      }
       const reason = isShutdown
         ? "Google explicitly documents this exact model ID as shut down."
         : evidence && evidence.pricing.status !== "free"
@@ -906,7 +938,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
       const evidence = officialEvidence.evidenceByModelId.get(modelId);
       if (!evidence) continue;
-      const reason = evidence.lifecycle.status === "shutdown"
+      const reason = evidence.evaluatedClaims.lifecycle && evidence.lifecycle.status === "shutdown"
         ? "Google explicitly documents this exact model ID as shut down."
         : evidence.pricing.status === "free"
           ? "Published Free tier pricing is recorded separately from project eligibility and route availability."

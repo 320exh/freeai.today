@@ -38,6 +38,11 @@ export interface GeminiOfficialEvidence {
   exactModelId: string;
   apiCatalogListed: boolean;
   publicDocsMentioned: boolean;
+  evaluatedClaims: {
+    catalogListing: boolean;
+    pricing: boolean;
+    lifecycle: boolean;
+  };
   pricing: GeminiPricingEvidence;
   lifecycle: GeminiLifecycleEvidence;
 }
@@ -45,10 +50,40 @@ export interface GeminiOfficialEvidence {
 export interface GeminiOfficialEvidenceResult {
   evidenceByModelId: Map<string, GeminiOfficialEvidence>;
   incompleteModelIds: string[];
+  unconfirmedModelIds: string[];
 }
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function countKnownModelIds(text: string): number {
+  return GEMINI_EVIDENCE_MODEL_IDS.filter((modelId) =>
+    new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegex(modelId)}(?![A-Za-z0-9_.-])`).test(text),
+  ).length;
+}
+
+function isUsableModelsDocument(text: string | null): text is string {
+  return !!text &&
+    text.length >= 200 &&
+    countKnownModelIds(text) >= 2 &&
+    /\bmodels?\b/i.test(text);
+}
+
+function isUsablePricingDocument(text: string | null): text is string {
+  return !!text &&
+    text.length >= 200 &&
+    countKnownModelIds(text) >= 2 &&
+    /\bpricing\b/i.test(text) &&
+    /\bInput price\b/i.test(text) &&
+    /\bOutput price\b/i.test(text);
+}
+
+function isUsableDeprecationsDocument(text: string | null): text is string {
+  return !!text &&
+    text.length >= 200 &&
+    countKnownModelIds(text) >= 2 &&
+    /\b(?:deprecat|shut.?down|replacement|automatically rout)/i.test(text);
 }
 
 function modelIdEntryContext(text: string, modelId: string): string {
@@ -277,6 +312,10 @@ function standardPriceValue(section: string, label: string): string | null {
   return null;
 }
 
+function recognizedPriceValue(value: string): boolean {
+  return /\bfree of charge\b|\bnot available\b|\bunavailable\b|\bnot offered\b|\$|(?:USD|EUR|GBP)\s*[\d.]+|[\d.]+\s*(?:USD|EUR|GBP)\b/i.test(value);
+}
+
 function parseExactPricing(markdown: string, modelId: string): GeminiPricingEvidence {
   const section = pricingSection(markdown, modelId);
   if (!section) {
@@ -286,6 +325,9 @@ function parseExactPricing(markdown: string, modelId: string): GeminiPricingEvid
   const input = standardPriceValue(section, "Input price");
   const output = standardPriceValue(section, "Output price");
   if (input == null || output == null) {
+    return { status: "unknown", pricingModelId: modelId, basis: "exact_id", input, output };
+  }
+  if (!recognizedPriceValue(input) || !recognizedPriceValue(output)) {
     return { status: "unknown", pricingModelId: modelId, basis: "exact_id", input, output };
   }
   const isFree = /free of charge/i.test(input) && /free of charge/i.test(output);
@@ -304,70 +346,131 @@ function parseExactPricing(markdown: string, modelId: string): GeminiPricingEvid
   };
 }
 
+function parseGeminiPricingClaim(
+  modelId: string,
+  pricingMarkdown: string | null,
+  deprecationsMarkdown: string | null,
+): { pricing: GeminiPricingEvidence; evaluated: boolean } {
+  if (!pricingMarkdown) {
+    return {
+      pricing: { status: "unknown", pricingModelId: null, basis: null, input: null, output: null },
+      evaluated: false,
+    };
+  }
+
+  const direct = parseExactPricing(pricingMarkdown, modelId);
+  const exactSectionPresent = pricingSection(pricingMarkdown, modelId) !== "";
+  const directValuesEvaluated =
+    direct.input != null &&
+    direct.output != null &&
+    recognizedPriceValue(direct.input) &&
+    recognizedPriceValue(direct.output);
+  if (direct.status !== "unknown") return { pricing: direct, evaluated: true };
+
+  const alias = deprecationsMarkdown
+    ? findApiAlias(deprecationsMarkdown, modelId)
+    : null;
+  if (alias?.ratesExplicit) {
+    const replacementSectionPresent =
+      pricingSection(pricingMarkdown, alias.replacementModelId) !== "";
+    const replacement = parseExactPricing(pricingMarkdown, alias.replacementModelId);
+    const replacementValuesEvaluated =
+      replacement.input != null &&
+      replacement.output != null &&
+      recognizedPriceValue(replacement.input) &&
+      recognizedPriceValue(replacement.output);
+    if (replacement.status !== "unknown") {
+      return {
+        pricing: { ...replacement, basis: "documented_alias" },
+        evaluated: true,
+      };
+    }
+    if (replacementValuesEvaluated) {
+      return {
+        pricing: {
+          ...replacement,
+          basis: "documented_alias",
+        },
+        evaluated: true,
+      };
+    }
+    if (replacementSectionPresent) {
+      return { pricing: direct, evaluated: false };
+    }
+  }
+
+  // Absence of an exact-ID price is meaningful only when both documents were
+  // fetched and have enough structure to evaluate the pricing and any
+  // explicitly documented replacement-rate rule.
+  if (!directValuesEvaluated) {
+    return {
+      pricing: direct,
+      evaluated: !exactSectionPresent &&
+        isUsablePricingDocument(pricingMarkdown) &&
+        isUsableDeprecationsDocument(deprecationsMarkdown),
+    };
+  }
+  return { pricing: direct, evaluated: true };
+}
+
 export function parseGeminiPricing(
   modelId: string,
   pricingMarkdown: string,
   deprecationsMarkdown: string,
 ): GeminiPricingEvidence {
-  const direct = parseExactPricing(pricingMarkdown, modelId);
-  if (direct.status !== "unknown") return direct;
-
-  const alias = findApiAlias(deprecationsMarkdown, modelId);
-  if (!alias?.ratesExplicit) return direct;
-
-  const replacement = parseExactPricing(pricingMarkdown, alias.replacementModelId);
-  if (replacement.status === "unknown") {
-    return {
-      status: "unknown",
-      pricingModelId: alias.replacementModelId,
-      basis: "documented_alias",
-      input: replacement.input,
-      output: replacement.output,
-    };
-  }
-  return {
-    ...replacement,
-    basis: "documented_alias",
-  };
+  return parseGeminiPricingClaim(modelId, pricingMarkdown, deprecationsMarkdown).pricing;
 }
 
 export function buildGeminiOfficialEvidence(input: {
   modelIds: readonly string[];
   apiCatalogIds: ReadonlySet<string>;
-  modelsMarkdown: string;
-  pricingMarkdown: string;
-  deprecationsMarkdown: string;
+  modelsMarkdown: string | null;
+  pricingMarkdown: string | null;
+  deprecationsMarkdown: string | null;
+  catalogEvaluated?: boolean;
   now?: Date;
 }): GeminiOfficialEvidenceResult {
   const evidenceByModelId = new Map<string, GeminiOfficialEvidence>();
   const incompleteModelIds: string[] = [];
+  const unconfirmedModelIds: string[] = [];
   const now = input.now ?? new Date();
+  const modelsUsable = isUsableModelsDocument(input.modelsMarkdown);
+  const deprecationsUsable = isUsableDeprecationsDocument(input.deprecationsMarkdown);
 
   for (const exactModelId of input.modelIds) {
     const lifecycle = parseGeminiLifecycle(
       exactModelId,
-      input.modelsMarkdown,
-      input.deprecationsMarkdown,
+      input.modelsMarkdown ?? "",
+      input.deprecationsMarkdown ?? "",
       now,
     );
-    const pricing = parseGeminiPricing(
+    const pricingClaim = parseGeminiPricingClaim(
       exactModelId,
       input.pricingMarkdown,
       input.deprecationsMarkdown,
     );
+    const evaluatedClaims = {
+      catalogListing: input.catalogEvaluated ?? true,
+      pricing: pricingClaim.evaluated,
+      lifecycle: modelsUsable && deprecationsUsable,
+    };
     evidenceByModelId.set(exactModelId, {
       exactModelId,
       apiCatalogListed: input.apiCatalogIds.has(exactModelId),
-      publicDocsMentioned: hasGeminiModelId(input.modelsMarkdown, exactModelId),
-      pricing,
+      publicDocsMentioned: hasGeminiModelId(input.modelsMarkdown ?? "", exactModelId),
+      evaluatedClaims,
+      pricing: pricingClaim.pricing,
       lifecycle,
     });
-    if (lifecycle.status === "unknown" || pricing.status === "unknown") {
+    if (!evaluatedClaims.catalogListing || !evaluatedClaims.pricing || !evaluatedClaims.lifecycle) {
       incompleteModelIds.push(exactModelId);
+    }
+    if (lifecycle.status === "unknown" || pricingClaim.pricing.status === "unknown") {
+      unconfirmedModelIds.push(exactModelId);
     }
   }
 
-  return { evidenceByModelId, incompleteModelIds };
+  return { evidenceByModelId, incompleteModelIds, unconfirmedModelIds };
 }
 
 export function formatGeminiLifecycle(value: unknown): string {
@@ -379,7 +482,7 @@ export function formatGeminiLifecycle(value: unknown): string {
     case "current_restricted":
       return lifecycle.accessRestriction ?? "Current model with restricted access";
     case "scheduled_shutdown":
-      return `Current; scheduled shutdown${lifecycle.shutdownDate ? ` ${lifecycle.shutdownDate}` : ""}`;
+      return `Current; earliest possible shutdown${lifecycle.shutdownDate ? `: ${lifecycle.shutdownDate}` : ""}`;
     case "deprecated_alias":
       return `Deprecated API alias${lifecycle.replacementModelId ? ` → ${lifecycle.replacementModelId}` : ""} (API requests auto-route; not a shutdown observation)`;
     case "shutdown":

@@ -1,4 +1,10 @@
-import type { AccessType, AvailabilityStatus, VerificationConfidence, CollectionMode } from "../types";
+import type {
+  AccessType,
+  AvailabilityStatus,
+  ClaimEvidenceObservation,
+  VerificationConfidence,
+  CollectionMode,
+} from "../types";
 import {
   fetchJsonWithRetry,
   CollectorHttpError,
@@ -84,9 +90,10 @@ export interface GeminiCatalogResponse {
 }
 
 export interface GeminiOfficialDocuments {
-  modelsMarkdown: string;
-  pricingMarkdown: string;
-  deprecationsMarkdown: string;
+  modelsMarkdown: string | null;
+  pricingMarkdown: string | null;
+  deprecationsMarkdown: string | null;
+  sourceErrors: string[];
 }
 
 interface GeminiFreeTierEntry {
@@ -117,9 +124,7 @@ export const GEMINI_FREE_TIER: Record<string, GeminiFreeTierEntry> = {
   "gemini-2.0-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
   "gemini-2.0-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
   "gemini-3-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-3.5-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
   "gemini-3.6-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
-  "gemini-3.7-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
   "gemini-3.1-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Current route with a documented future shutdown date; per-project quotas are not inferred." },
   "gemini-3.5-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
   "gemma-4": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
@@ -455,25 +460,47 @@ export class GeminiCollector {
   }
 
   async fetchOfficialDocuments(opts: FetchOptions = {}): Promise<GeminiOfficialDocuments> {
-    const [modelsMarkdown, pricingMarkdown, deprecationsMarkdown] = await Promise.all([
-      fetchMarkdownWithRetry(GEMINI_MODELS_MARKDOWN_URL, opts),
-      fetchMarkdownWithRetry(GEMINI_PRICING_MARKDOWN_URL, opts),
-      fetchMarkdownWithRetry(GEMINI_DEPRECATIONS_MARKDOWN_URL, opts),
-    ]);
-    return { modelsMarkdown, pricingMarkdown, deprecationsMarkdown };
+    const sources = [
+      ["models", GEMINI_MODELS_MARKDOWN_URL],
+      ["pricing", GEMINI_PRICING_MARKDOWN_URL],
+      ["deprecations", GEMINI_DEPRECATIONS_MARKDOWN_URL],
+    ] as const;
+    const results = await Promise.allSettled(
+      sources.map(([, url]) => fetchMarkdownWithRetry(url, opts)),
+    );
+    const markdownBySource = new Map<string, string | null>();
+    const sourceErrors: string[] = [];
+    results.forEach((result, index) => {
+      const [source] = sources[index];
+      if (result.status === "fulfilled") {
+        markdownBySource.set(source, result.value);
+      } else {
+        markdownBySource.set(source, null);
+        sourceErrors.push(
+          `${source}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+        );
+      }
+    });
+    return {
+      modelsMarkdown: markdownBySource.get("models") ?? null,
+      pricingMarkdown: markdownBySource.get("pricing") ?? null,
+      deprecationsMarkdown: markdownBySource.get("deprecations") ?? null,
+      sourceErrors,
+    };
   }
 
   getClaimEvidence(
     exactModelId: string,
     apiCatalogIds: ReadonlySet<string>,
     evidence: GeminiOfficialEvidence,
-  ) {
+  ): ClaimEvidenceObservation[] {
     const lifecycleSourceIsDeprecations =
       evidence.lifecycle.status === "deprecated_alias" ||
       evidence.lifecycle.status === "scheduled_shutdown" ||
       evidence.lifecycle.status === "shutdown";
-    return [
-      {
+    const observations: ClaimEvidenceObservation[] = [];
+    if (evidence.evaluatedClaims.catalogListing) {
+      observations.push({
         claimKey: "catalog_listing",
         value: {
           exactModelId,
@@ -486,8 +513,10 @@ export class GeminiCollector {
         sourceUrl: GEMINI_SOURCE_CATALOG_API_URL,
         sourceTitle: "Google Gemini API — models.list",
         confidence: "verified" as const,
-      },
-      {
+      });
+    }
+    if (evidence.evaluatedClaims.pricing) {
+      observations.push({
         claimKey: "pricing",
         value: {
           exactModelId,
@@ -505,8 +534,10 @@ export class GeminiCollector {
         sourceUrl: GEMINI_SOURCE_PRICING_URL,
         sourceTitle: "Google Gemini API — Pricing",
         confidence: "verified" as const,
-      },
-      {
+      });
+    }
+    if (evidence.evaluatedClaims.lifecycle) {
+      observations.push({
         claimKey: "lifecycle",
         value: {
           exactModelId,
@@ -519,8 +550,9 @@ export class GeminiCollector {
           ? "Google Gemini API — Deprecations"
           : "Google Gemini API — Models",
         confidence: "verified" as const,
-      },
-    ];
+      });
+    }
+    return observations;
   }
 
   // --- Generic Collector contract (used by the example orchestrator/registry) ---

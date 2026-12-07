@@ -320,6 +320,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                   <div className="text-[var(--fg-dim)]">
                                     {formatGeminiLifecycle(value)}
                                     {typeof value.shutdownDate === "string" &&
+                                      value.status !== "scheduled_shutdown" &&
                                       ` · ${value.status === "deprecated_alias" ? "Published lifecycle date" : "Shutdown date"}: ${value.shutdownDate}`}
                                     {typeof value.accessRestriction === "string" && ` · ${value.accessRestriction}`}
                                   </div>

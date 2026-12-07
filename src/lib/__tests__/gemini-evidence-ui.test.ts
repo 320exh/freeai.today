@@ -1,4 +1,3 @@
-import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/collectors/openrouter";
@@ -6,7 +5,6 @@ import { GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
 import { runGeminiCollector } from "@/lib/collectors/run";
 import { getDb, resetDb } from "@/lib/db";
 import { getModelView, queryModels } from "@/lib/queries";
-import { ModelList } from "@/components/ModelCard";
 import ModelsPage from "@/app/(app)/models/page";
 import ModelPage from "@/app/(app)/models/[...id]/page";
 
@@ -111,22 +109,48 @@ describe("Gemini evidence on model pages", () => {
     expect(listing).toContain("observed");
     expect(listing).toContain("expires");
     expect(listing).toContain("Google Gemini API — Pricing");
+    expect(listing).toContain("earliest possible shutdown: May 7, 2027");
+    expect(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?")
+      .get("gemini-3.1-flash-lite__google")).toMatchObject({
+        is_active: 1,
+        status: "available",
+      });
   });
 
-  it("shows withheld exact-ID pricing and lifecycle observations with links on model detail", async () => {
+  it.each([
+    ["gemini-3.5-flash", "gemini-3.6-flash"],
+    ["gemini-3.7-flash", "gemini-3.8-flash"],
+  ])("keeps %s out of confirmed-free /models results and shows unknown evidence on detail", async (modelId, replacementId) => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
-    const listingModels = queryModels({ sort: "live-first" });
-    const listMarkup = renderToStaticMarkup(createElement(ModelList, { models: listingModels }));
-    expect(listMarkup).toContain("Google evidence");
 
-    const detail = await renderModelDetail("gemini-3.5-flash");
+    const listMarkup = await renderModelsPage();
+    expect(listMarkup).not.toContain(`href="/models/${modelId}"`);
+    const listModels = queryModels({ sort: "live-first" });
+    expect(listModels.some((model) => model.id === modelId)).toBe(false);
+
+    const model = getModelView(modelId);
+    expect(model?.freeRouteCount).toBe(0);
+    const withheld = model?.withheldRoutes.find((route) => route.availability.providerId === "google");
+    expect(withheld?.availability).toMatchObject({ isActive: false, status: "unknown" });
+    expect(withheld?.claimEvidence.find((claim) => claim.claimKey === "pricing")).toMatchObject({
+      freshness: "current",
+      value: {
+        classification: "unknown",
+        publishedFreeTier: false,
+      },
+    });
+
+    const detail = await renderModelDetail(modelId);
     expect(detail).toContain("Free access not confirmed");
     expect(detail).toContain("Published pricing unknown");
-    expect(detail).toContain("Deprecated API alias → gemini-3.6-flash");
+    expect(detail).toContain(`Deprecated API alias → ${replacementId}`);
     expect(detail).toContain("Google Gemini API — Deprecations");
     expect(detail).toContain("Observed");
     expect(detail).toContain("Expires");
     expect(detail).toContain("Published pricing is not project eligibility");
+    expect(detail).not.toContain("Free tier published for this exact model ID");
+    expect(detail).not.toContain("Published pricing is not free of charge");
+    expect(detail).not.toContain("Shut down; no longer served");
   });
 
   it("marks a Gemini route stale if any required exact-ID observation is missing", async () => {
