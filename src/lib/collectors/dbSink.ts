@@ -8,18 +8,14 @@ import {
 } from "./openrouter";
 import {
   GEMINI_PROVIDER_ID,
-  GEMINI_SOURCE_CATALOG_ID,
+  GEMINI_SOURCE_IDS,
   GEMINI_SOURCE_CATALOG_URL,
-  GEMINI_SOURCE_CATALOG_API_ID,
   GEMINI_SOURCE_CATALOG_API_URL,
-  GEMINI_SOURCE_PRICING_ID,
   GEMINI_SOURCE_PRICING_URL,
-  GEMINI_SOURCE_DEPRECATIONS_ID,
   GEMINI_SOURCE_DEPRECATIONS_URL,
-  GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_RATELIMITS_URL,
-  GEMINI_SOURCE_BILLING_ID,
   GEMINI_SOURCE_BILLING_URL,
+  type GeminiSourceIds,
 } from "./gemini";
 import {
   GROQ_PROVIDER_ID,
@@ -328,7 +324,7 @@ export class DbCollectorSink implements CollectorSink {
     ).run(this.today, GEMINI_PROVIDER_ID);
   }
 
-  ensureGeminiSources(): [string, string, string, string] {
+  ensureGeminiSources(): GeminiSourceIds {
     const db = getDb();
     const ensure = (
       id: string,
@@ -336,32 +332,90 @@ export class DbCollectorSink implements CollectorSink {
       title: string,
       notes: string,
       sourceType: "official_docs" | "official_api" = "official_docs",
-    ) => {
-      db.prepare(
-        `INSERT INTO sources
-          (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
-         VALUES (?, ?, ?, ?, ?, 1, 'verified', ?, ?, ?)
-         ON CONFLICT(url) DO UPDATE SET last_checked_at=excluded.last_checked_at, date_last_checked=excluded.date_last_checked`
-      ).run(id, url, title, sourceType, GEMINI_PROVIDER_ID, this.today, this.today, notes);
+    ): string => {
+      const byId = db.prepare("SELECT id, url FROM sources WHERE id = ?").get(id) as
+        | { id: string; url: string }
+        | undefined;
+
+      if (byId?.url === url) {
+        db.prepare(
+          "UPDATE sources SET date_last_checked = ?, last_checked_at = ? WHERE id = ?",
+        ).run(this.today, this.today, id);
+        return id;
+      }
+
+      if (byId) {
+        // Update the existing row in place when the URL is free. Keeping its ID
+        // preserves availability links and claim-history references. OR IGNORE
+        // ensures a URL already owned by another row is never replaced.
+        db.prepare(
+          `UPDATE OR IGNORE sources
+              SET url = ?, date_last_checked = ?, last_checked_at = ?
+            WHERE id = ?`,
+        ).run(url, this.today, this.today, id);
+      } else {
+        db.prepare(
+          `INSERT OR IGNORE INTO sources
+            (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
+           VALUES (?, ?, ?, ?, ?, 1, 'verified', ?, ?, ?)`,
+        ).run(id, url, title, sourceType, GEMINI_PROVIDER_ID, this.today, this.today, notes);
+      }
+
+      // If the URL is already registered under a different ID, use that row
+      // without changing its metadata. New evidence can reference the current
+      // URL owner while all pre-existing source references remain untouched.
+      const byUrl = db.prepare("SELECT id FROM sources WHERE url = ?").get(url) as
+        | { id: string }
+        | undefined;
+      if (byUrl) return byUrl.id;
+
+      const retainedById = db.prepare("SELECT id FROM sources WHERE id = ?").get(id) as
+        | { id: string }
+        | undefined;
+      if (retainedById) return retainedById.id;
+
+      throw new Error(`Unable to register Gemini source ${id} without replacing an existing source.`);
     };
-    ensure(GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_CATALOG_URL, "Gemini API — Models", "Official public model documentation and lifecycle notes.");
-    ensure(
-      GEMINI_SOURCE_CATALOG_API_ID,
-      GEMINI_SOURCE_CATALOG_API_URL,
-      "Gemini API — models.list",
-      "Exact IDs returned by the authenticated API catalog request; a listing is not proof of project eligibility or successful inference.",
-      "official_api",
-    );
-    ensure(GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_PRICING_URL, "Gemini API — Pricing", "Authoritative free-of-charge tier pricing.");
-    ensure(
-      GEMINI_SOURCE_DEPRECATIONS_ID,
-      GEMINI_SOURCE_DEPRECATIONS_URL,
-      "Gemini API — Deprecations",
-      "Official lifecycle, replacement, API alias, and shutdown notices.",
-    );
-    ensure(GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_RATELIMITS_URL, "Gemini API — Rate limits", "Per-model token-rate limits; RPM/RPD are dynamic per usage tier.");
-    ensure(GEMINI_SOURCE_BILLING_ID, GEMINI_SOURCE_BILLING_URL, "Gemini API — Billing", "Free tier requires no credit card.");
-    return [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
+
+    return withTransaction(() => ({
+      catalog: ensure(
+        GEMINI_SOURCE_IDS.catalog,
+        GEMINI_SOURCE_CATALOG_URL,
+        "Gemini API — Models",
+        "Official public model documentation and lifecycle notes.",
+      ),
+      catalogApi: ensure(
+        GEMINI_SOURCE_IDS.catalogApi,
+        GEMINI_SOURCE_CATALOG_API_URL,
+        "Gemini API — models.list",
+        "Exact IDs returned by the authenticated API catalog request; a listing is not proof of project eligibility or successful inference.",
+        "official_api",
+      ),
+      pricing: ensure(
+        GEMINI_SOURCE_IDS.pricing,
+        GEMINI_SOURCE_PRICING_URL,
+        "Gemini API — Pricing",
+        "Authoritative free-of-charge tier pricing.",
+      ),
+      deprecations: ensure(
+        GEMINI_SOURCE_IDS.deprecations,
+        GEMINI_SOURCE_DEPRECATIONS_URL,
+        "Gemini API — Deprecations",
+        "Official lifecycle, replacement, API alias, and shutdown notices.",
+      ),
+      rateLimits: ensure(
+        GEMINI_SOURCE_IDS.rateLimits,
+        GEMINI_SOURCE_RATELIMITS_URL,
+        "Gemini API — Rate limits",
+        "Per-model token-rate limits; RPM/RPD are dynamic per usage tier.",
+      ),
+      billing: ensure(
+        GEMINI_SOURCE_IDS.billing,
+        GEMINI_SOURCE_BILLING_URL,
+        "Gemini API — Billing",
+        "Free tier requires no credit card.",
+      ),
+    }));
   }
 
   ensureGroqProvider(): void {

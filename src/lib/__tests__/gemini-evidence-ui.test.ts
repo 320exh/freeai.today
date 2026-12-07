@@ -153,6 +153,41 @@ describe("Gemini evidence on model pages", () => {
     expect(detail).not.toContain("Shut down; no longer served");
   });
 
+  it("does not render a per-model TPM limit as a free quota or allowance after refresh", async () => {
+    const refreshedFetch: FetchLike = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      return {
+        ...response,
+        json: async () => ({
+          models: [
+            ...catalog,
+            {
+              name: "models/gemini-2.0-flash",
+              displayName: "Gemini 2.0 Flash",
+              inputTokenLimit: 1_000_000,
+              outputTokenLimit: 8_192,
+              supportedGenerationMethods: ["generateContent"],
+              version: "2.0",
+            },
+          ],
+        }),
+      };
+    };
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl: refreshedFetch });
+
+    const listing = await renderModelsPage();
+    expect(listing).toContain('href="/models/gemini-2.0-flash"');
+    expect(listing).not.toContain("10,000,000 TPM");
+
+    const detail = await renderModelDetail("gemini-2.0-flash");
+    expect(detail).toContain("Free quota");
+    expect(detail).toContain("Not specified");
+    expect(detail).toContain("Rate limit");
+    expect(detail).toContain("10,000,000/min tok");
+    expect(detail).toContain("Project-specific free quota is unknown");
+    expect(detail).not.toContain("Free allowance: 10,000,000 TPM");
+  });
+
   it("marks a Gemini route stale if any required exact-ID observation is missing", async () => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
     getDb().prepare(
