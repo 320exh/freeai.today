@@ -7,8 +7,10 @@ import {
   GEMINI_FREE_TIER,
   GEMINI_CATALOG_SNAPSHOT,
   GEMINI_SOURCE_CATALOG_ID,
+  GEMINI_SOURCE_CATALOG_URL,
   GEMINI_SOURCE_CATALOG_API_ID,
   GEMINI_SOURCE_PRICING_ID,
+  GEMINI_SOURCE_PRICING_URL,
   GEMINI_SOURCE_DEPRECATIONS_ID,
   GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_BILLING_ID,
@@ -702,6 +704,198 @@ describe("Gemini runGeminiCollector", () => {
 describe("Gemini official evidence refresh", () => {
   beforeEach(() => resetDb());
   afterEach(() => resetDb());
+
+  it("refreshes all exact-ID claims against legacy source rows without losing references or history", async () => {
+    const db = getDb();
+    const oldCatalogUrl = "https://ai.google.dev/gemini-api/docs/models";
+    const pricingUrlOwnerId = "src-existing-pricing-owner";
+    const oldHistoryId = "legacy-gemini-pricing-history";
+    const oldTpmByModel: Record<(typeof GEMINI_EVIDENCE_MODEL_IDS)[number], number> = {
+      "gemini-2.5-flash": 3_000_000,
+      "gemini-2.5-flash-lite": 10_000_000,
+      "gemini-2.5-pro": 5_000_000,
+      "gemini-3.1-flash-lite": 10_000_000,
+      "gemini-3.5-flash": 3_000_000,
+      "gemini-3.5-flash-lite": 10_000_000,
+      "gemini-3.6-flash": 3_000_000,
+      "gemini-3.7-flash": 3_000_000,
+    };
+
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      db.prepare(
+        `INSERT INTO availability
+           (id, model_id, provider_id, access_type, rate_limit_tpm, status, is_active, data_origin, collection_mode)
+         VALUES (?, ?, ?, 'direct_api', ?, 'available', 1, 'live_collector', 'live')`,
+      ).run(
+        `${modelId}__${GEMINI_PROVIDER_ID}`,
+        modelId,
+        GEMINI_PROVIDER_ID,
+        oldTpmByModel[modelId],
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO sources
+         (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
+       VALUES (?, ?, ?, ?, ?, 1, 'verified', '2026-12-06', '2026-12-06', ?)`,
+    ).run(
+      GEMINI_SOURCE_CATALOG_ID,
+      oldCatalogUrl,
+      "Legacy Gemini models source",
+      "official_docs",
+      GEMINI_PROVIDER_ID,
+      "Existing production-era source row.",
+    );
+    db.prepare(
+      `INSERT INTO sources
+         (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
+       VALUES (?, ?, ?, ?, ?, 0, 'unknown', '2026-12-05', '2026-12-05', ?)`,
+    ).run(
+      pricingUrlOwnerId,
+      GEMINI_SOURCE_PRICING_URL,
+      "Do not replace this existing source",
+      "manual",
+      "another-provider",
+      "Owned by another source record.",
+    );
+    const pricingOwnerBefore = requiredRow(db.prepare(
+      `SELECT id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes
+         FROM sources WHERE id = ?`,
+    ).get(pricingUrlOwnerId));
+
+    // Existing links and history are intentionally keyed by the source ID.
+    // Registration may update that row's URL, but must not delete/recreate it.
+    db.prepare(
+      "INSERT INTO availability_sources (availability_id, source_id, role) VALUES (?, ?, 'evidence')",
+    ).run("gemini-2.5-flash__google", GEMINI_SOURCE_CATALOG_ID);
+    db.prepare(
+      `INSERT INTO availability_claim_evidence_history
+         (id, availability_id, claim_key, previous_value_json, new_value_json, source_id, source_url, observed_at, confidence)
+       VALUES (?, ?, 'pricing', NULL, ?, ?, ?, '2026-12-06T00:00:00.000Z', 'likely')`,
+    ).run(
+      oldHistoryId,
+      "gemini-2.5-flash__google",
+      JSON.stringify({ classification: "legacy" }),
+      GEMINI_SOURCE_CATALOG_ID,
+      oldCatalogUrl,
+    );
+
+    const now = new Date("2026-12-07T12:00:00.000Z");
+    const options = {
+      apiKey: "mock-key",
+      now,
+      fetchImpl: catalogFetch(GEMINI_EVIDENCE_MODEL_IDS.map((id) => mkModel(id))),
+    };
+    const firstRun = await runGeminiCollector(options);
+
+    expect(firstRun.status).not.toBe("failed");
+    expect(db.prepare("SELECT url FROM sources WHERE id = ?").get(GEMINI_SOURCE_CATALOG_ID))
+      .toEqual({ url: GEMINI_SOURCE_CATALOG_URL });
+    expect(db.prepare("SELECT source_id FROM availability_sources WHERE availability_id = ? AND source_id = ?")
+      .get("gemini-2.5-flash__google", GEMINI_SOURCE_CATALOG_ID)).toEqual({
+        source_id: GEMINI_SOURCE_CATALOG_ID,
+      });
+    expect(db.prepare("SELECT id, source_id, source_url FROM availability_claim_evidence_history WHERE id = ?")
+      .get(oldHistoryId)).toEqual({
+        id: oldHistoryId,
+        source_id: GEMINI_SOURCE_CATALOG_ID,
+        source_url: oldCatalogUrl,
+      });
+    expect(db.prepare(
+      `SELECT id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes
+         FROM sources WHERE id = ?`,
+    ).get(pricingUrlOwnerId)).toEqual(pricingOwnerBefore);
+    expect(db.prepare("SELECT 1 AS found FROM sources WHERE id = ?").get(GEMINI_SOURCE_PRICING_ID))
+      .toBeUndefined();
+
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      const claims = db.prepare(
+        `SELECT claim_key, value_json, observed_at, source_id
+           FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key`,
+      ).all(`${modelId}__google`);
+      expect(claims.map((claim) => claim.claim_key))
+        .toEqual(["catalog_listing", "lifecycle", "pricing"]);
+      expect(claims.every((claim) => claim.observed_at === now.toISOString())).toBe(true);
+
+      for (const claim of claims) {
+        const value = JSON.parse(claim.value_json as string) as Record<string, unknown>;
+        const expectedSourceId = claim.claim_key === "catalog_listing"
+          ? GEMINI_SOURCE_CATALOG_API_ID
+          : claim.claim_key === "pricing"
+            ? pricingUrlOwnerId
+            : ["deprecated_alias", "scheduled_shutdown", "shutdown"].includes(String(value.status))
+              ? GEMINI_SOURCE_DEPRECATIONS_ID
+              : GEMINI_SOURCE_CATALOG_ID;
+        expect(claim.source_id).toBe(expectedSourceId);
+      }
+
+      const linkedSources = db.prepare(
+        "SELECT source_id FROM availability_sources WHERE availability_id = ?",
+      ).all(`${modelId}__google`).map((row) => row.source_id);
+      expect(linkedSources).toEqual(expect.arrayContaining([
+        GEMINI_SOURCE_CATALOG_ID,
+        GEMINI_SOURCE_CATALOG_API_ID,
+        pricingUrlOwnerId,
+        GEMINI_SOURCE_DEPRECATIONS_ID,
+        GEMINI_SOURCE_RATELIMITS_ID,
+        GEMINI_SOURCE_BILLING_ID,
+      ]));
+    }
+    expect(db.prepare(
+      "SELECT source_id FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+    ).get("gemini-2.5-flash__google")).toEqual({ source_id: pricingUrlOwnerId });
+    expect(db.prepare(
+      "SELECT free_quota_value, rate_limit_tpm FROM availability WHERE id = ?",
+    ).get("gemini-2.5-flash__google")).toEqual({
+      free_quota_value: null,
+      rate_limit_tpm: null,
+    });
+
+    const secondRun = await runGeminiCollector(options);
+    expect(secondRun.status).not.toBe("failed");
+    expect(db.prepare("SELECT COUNT(*) AS c FROM sources WHERE url = ?").get(GEMINI_SOURCE_CATALOG_URL))
+      .toEqual({ c: 1 });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM sources WHERE url = ?").get(GEMINI_SOURCE_PRICING_URL))
+      .toEqual({ c: 1 });
+    expect(db.prepare("SELECT id FROM availability_claim_evidence_history WHERE id = ?").get(oldHistoryId))
+      .toEqual({ id: oldHistoryId });
+    expect(countValue(db.prepare(
+      "SELECT COUNT(*) AS c FROM availability_claim_evidence_history WHERE availability_id = ?",
+    ).get("gemini-2.5-flash__google"))).toBe(4);
+
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      const claims = db.prepare(
+        "SELECT claim_key, value_json, observed_at FROM availability_claim_evidence WHERE availability_id = ?",
+      ).all(`${modelId}__google`);
+      expect(claims).toHaveLength(3);
+      for (const claim of claims) {
+        const value = JSON.parse(claim.value_json as string) as Record<string, unknown>;
+        expect(value.exactModelId).toBe(modelId);
+        expect(claim.observed_at).toBe(now.toISOString());
+      }
+      expect(countValue(db.prepare(
+        "SELECT COUNT(*) AS c FROM availability_claim_evidence_history WHERE availability_id = ?",
+      ).get(`${modelId}__google`))).toBe(modelId === "gemini-2.5-flash" ? 4 : 3);
+    }
+
+    for (const modelId of ["gemini-3.5-flash", "gemini-3.7-flash"]) {
+      const pricing = JSON.parse(requiredRow(db.prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'pricing'",
+      ).get(`${modelId}__google`)).value_json as string);
+      expect(pricing).toMatchObject({ classification: "unknown", publishedFreeTier: false });
+      expect(db.prepare("SELECT is_active, status FROM availability WHERE id = ?").get(`${modelId}__google`))
+        .toMatchObject({ is_active: 0, status: "unknown" });
+    }
+
+    const lifecycle = JSON.parse(requiredRow(db.prepare(
+      "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+    ).get("gemini-3.1-flash-lite__google")).value_json as string);
+    expect(lifecycle).toMatchObject({
+      exactModelId: "gemini-3.1-flash-lite",
+      status: "scheduled_shutdown",
+      shutdownDate: "May 7, 2027",
+    });
+  });
 
   it("records current exact-ID catalog, pricing, and lifecycle evidence for all eight routes", async () => {
     const now = new Date("2026-12-06T12:00:00.000Z");

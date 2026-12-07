@@ -14,15 +14,10 @@ import {
   normalizeModel as normalizeGeminiModel,
   GEMINI_PROVIDER_ID,
   GEMINI_CATALOG_SNAPSHOT,
-  GEMINI_SOURCE_CATALOG_ID,
+  GEMINI_SOURCE_IDS,
   GEMINI_SOURCE_CATALOG_URL,
-  GEMINI_SOURCE_CATALOG_API_ID,
-  GEMINI_SOURCE_PRICING_ID,
   GEMINI_SOURCE_PRICING_URL,
-  GEMINI_SOURCE_DEPRECATIONS_ID,
   GEMINI_SOURCE_DEPRECATIONS_URL,
-  GEMINI_SOURCE_RATELIMITS_ID,
-  GEMINI_SOURCE_BILLING_ID,
   type GeminiModel,
 } from "./gemini";
 import {
@@ -759,17 +754,9 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   // Gemini sources are created up-front so every imported route links to both
   // exact-ID observations and the official lifecycle/pricing documentation.
-  const [catalogSrc, pricingSrc, rateSrc, billingSrc] = !dryRun
-    ? sink.ensureGeminiSources()
-    : [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
-  const linkedGeminiSources = [
-    catalogSrc,
-    GEMINI_SOURCE_CATALOG_API_ID,
-    pricingSrc,
-    GEMINI_SOURCE_DEPRECATIONS_ID,
-    rateSrc,
-    billingSrc,
-  ];
+  const geminiSources = !dryRun ? sink.ensureGeminiSources() : GEMINI_SOURCE_IDS;
+  const pricingSrc = geminiSources.pricing;
+  const linkedGeminiSources = Object.values(geminiSources);
 
   if (!dryRun && officialEvidence) {
     for (const n of normalized) {
@@ -803,7 +790,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     const a = n.availability!;
     const evidence = officialEvidence?.evidenceByModelId.get(m.id);
     const claimObservations = evidence
-      ? collector.getClaimEvidence(m.id, apiCatalogIds, evidence)
+      ? collector.getClaimEvidence(m.id, apiCatalogIds, evidence, geminiSources)
       : [];
     try {
       if (dryRun) {
@@ -875,7 +862,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     const extId = externalIdFromGeminiAvailId(currentId);
     const evidence = officialEvidence?.evidenceByModelId.get(extId);
     const claimObservations = evidence
-      ? collector.getClaimEvidence(extId, apiCatalogIds, evidence)
+      ? collector.getClaimEvidence(extId, apiCatalogIds, evidence, geminiSources)
       : [];
     if (dryRun) {
       report.removedFreeRoutes.push(currentId);
@@ -911,7 +898,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
       const removed = isShutdown
         ? sink.markRemoved(currentId, reason, GEMINI_SOURCE_DEPRECATIONS_URL, {
             status: "unavailable",
-            sourceId: GEMINI_SOURCE_DEPRECATIONS_ID,
+            sourceId: geminiSources.deprecations,
             claimObservations,
             linkedSourceIds: linkedGeminiSources,
           })
@@ -946,7 +933,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
       sink.ensureGeminiEvidenceRoute(
         modelId,
         pricingSrc,
-        collector.getClaimEvidence(modelId, apiCatalogIds, evidence),
+        collector.getClaimEvidence(modelId, apiCatalogIds, evidence, geminiSources),
         reason,
         linkedGeminiSources,
       );

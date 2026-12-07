@@ -70,6 +70,24 @@ export const GEMINI_MODELS_MARKDOWN_URL = "https://aistudio.google.com/docs/mode
 export const GEMINI_PRICING_MARKDOWN_URL = "https://aistudio.google.com/docs/pricing.md";
 export const GEMINI_DEPRECATIONS_MARKDOWN_URL = "https://aistudio.google.com/docs/deprecations.md";
 
+export interface GeminiSourceIds {
+  catalog: string;
+  catalogApi: string;
+  pricing: string;
+  deprecations: string;
+  rateLimits: string;
+  billing: string;
+}
+
+export const GEMINI_SOURCE_IDS: GeminiSourceIds = {
+  catalog: GEMINI_SOURCE_CATALOG_ID,
+  catalogApi: GEMINI_SOURCE_CATALOG_API_ID,
+  pricing: GEMINI_SOURCE_PRICING_ID,
+  deprecations: GEMINI_SOURCE_DEPRECATIONS_ID,
+  rateLimits: GEMINI_SOURCE_RATELIMITS_ID,
+  billing: GEMINI_SOURCE_BILLING_ID,
+};
+
 export interface GeminiModel {
   name: string; // e.g. "models/gemini-2.5-flash"
   displayName?: string;
@@ -493,6 +511,7 @@ export class GeminiCollector {
     exactModelId: string,
     apiCatalogIds: ReadonlySet<string>,
     evidence: GeminiOfficialEvidence,
+    sourceIds: GeminiSourceIds = GEMINI_SOURCE_IDS,
   ): ClaimEvidenceObservation[] {
     const lifecycleSourceIsDeprecations =
       evidence.lifecycle.status === "deprecated_alias" ||
@@ -509,7 +528,7 @@ export class GeminiCollector {
           publicDocsMentioned: evidence.publicDocsMentioned,
         },
         freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
-        sourceId: GEMINI_SOURCE_CATALOG_API_ID,
+        sourceId: sourceIds.catalogApi,
         sourceUrl: GEMINI_SOURCE_CATALOG_API_URL,
         sourceTitle: "Google Gemini API — models.list",
         confidence: "verified" as const,
@@ -530,7 +549,7 @@ export class GeminiCollector {
           output: evidence.pricing.output,
         },
         freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
-        sourceId: GEMINI_SOURCE_PRICING_ID,
+        sourceId: sourceIds.pricing,
         sourceUrl: GEMINI_SOURCE_PRICING_URL,
         sourceTitle: "Google Gemini API — Pricing",
         confidence: "verified" as const,
@@ -544,7 +563,7 @@ export class GeminiCollector {
           ...evidence.lifecycle,
         },
         freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
-        sourceId: lifecycleSourceIsDeprecations ? GEMINI_SOURCE_DEPRECATIONS_ID : GEMINI_SOURCE_CATALOG_ID,
+        sourceId: lifecycleSourceIsDeprecations ? sourceIds.deprecations : sourceIds.catalog,
         sourceUrl: lifecycleSourceIsDeprecations ? GEMINI_SOURCE_DEPRECATIONS_URL : GEMINI_SOURCE_CATALOG_URL,
         sourceTitle: lifecycleSourceIsDeprecations
           ? "Google Gemini API — Deprecations"

@@ -687,7 +687,7 @@ describe("freeQuotaText() behavior", () => {
     }
   });
 
-  it("returns correct text for quota with limits", () => {
+  it("keeps published token-rate limits separate from explicit free quota", () => {
     const g = loadGraph();
     const model = g.modelMap.get("gemini-2.0-flash")!;
     const avail = g.availByModel.get("gemini-2.0-flash")![0];
@@ -695,7 +695,9 @@ describe("freeQuotaText() behavior", () => {
     const route = routes.find(r => r.providerId === "google");
     
     if (route) {
-      expect(route.freeQuotaText).toMatch(/\d+ req\/day.*TPM/);
+      expect(route.freeQuotaText).toMatch(/\d+ req\/day/);
+      expect(route.freeQuotaText).not.toMatch(/TPM/);
+      expect(route.rateLimitTpm).toBe(1_000_000);
     }
   });
 });

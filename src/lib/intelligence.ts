@@ -260,8 +260,6 @@ function freeQuotaText(a: Availability): string {
     const period = a.freeQuotaPeriod ? `/${a.freeQuotaPeriod}` : "";
     parts.push(`${a.freeQuotaValue.toLocaleString()} ${unit}${period}`);
   }
-  if (a.rateLimitTpm) parts.push(`${a.rateLimitTpm.toLocaleString()} TPM`);
-  if (a.rateLimitRpm) parts.push(`${a.rateLimitRpm}/min`);
   return parts.length ? parts.join(" · ") : "Unknown";
 }
 
@@ -389,7 +387,11 @@ export function explainRoute(route: FreeAccessRoute, m: Model, sources: Source[]
   bits.push(ACCESS_WHY[route.accessType]);
 
   if (route.freeQuotaText === "Unknown" && route.accessType !== "free_local") {
-    bits.push("Provider-specific usage limits (rate / request / token caps) were not specified by the source and are therefore displayed as unknown, not unlimited.");
+    if (route.rateLimitRpm != null || route.rateLimitTpm != null) {
+      bits.push("Project-specific free quota is unknown; published rate limits are shown separately and do not establish a usage allowance.");
+    } else {
+      bits.push("Provider-specific usage limits (rate / request / token caps) were not specified by the source and are therefore displayed as unknown, not unlimited.");
+    }
   } else if (route.freeQuotaText !== "Unknown") {
     bits.push(`Free allowance: ${route.freeQuotaText}.`);
   }
