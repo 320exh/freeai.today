@@ -1,0 +1,145 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "@/lib/collectors/openrouter";
+import { GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
+import { runGeminiCollector } from "@/lib/collectors/run";
+import { getDb, resetDb } from "@/lib/db";
+import { getModelView, queryModels } from "@/lib/queries";
+import { ModelList } from "@/components/ModelCard";
+import ModelsPage from "@/app/(app)/models/page";
+import ModelPage from "@/app/(app)/models/[...id]/page";
+
+const navigationMock = vi.hoisted(() => ({ push: vi.fn(), search: "" }));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: navigationMock.push }),
+  usePathname: () => "/models",
+  useSearchParams: () => new URLSearchParams(navigationMock.search),
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+}));
+
+function pricingSection(modelId: string): string {
+  return `## Pricing for \`${modelId}\`
+{% tab title="Standard" %}
+* Input price
+  * Free of charge
+* Output price
+  * Free of charge
+{% /tab %}
+`;
+}
+
+const modelsMarkdown = `# Gemini API models
+${GEMINI_EVIDENCE_MODEL_IDS.map((id) =>
+  id === "gemini-2.5-flash-lite"
+    ? `- \`${id}\`: This model is not deprecated; access is currently limited to users who have actively used Gemini 2.5 models in the past.`
+    : `- \`${id}\`: Available through the Gemini API.`,
+).join("\n")}
+`;
+
+const pricingMarkdown = `# Gemini API pricing
+${[
+  "gemini-2.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+].map((id) => pricingSection(id)).join("\n")}
+`;
+
+const deprecationsMarkdown = `# Gemini API deprecations
+- Requests for \`gemini-2.5-flash\` are automatically routed to \`gemini-3.5-flash-lite\` at the same rates.
+- Requests for \`gemini-2.5-pro\` are automatically routed to \`gemini-3.8-flash\` at the same rates.
+- Requests for \`gemini-3.5-flash\` are automatically routed to \`gemini-3.6-flash\`.
+- Requests for \`gemini-3.7-flash\` are automatically routed to \`gemini-3.8-flash\`.
+| \`gemini-3.1-flash-lite\` | February 20, 2026 | May 7, 2027 |
+`;
+
+const catalog = [
+  {
+    name: "models/gemini-2.5-flash-lite",
+    displayName: "Gemini 2.5 Flash-Lite",
+    inputTokenLimit: 1_000_000,
+    outputTokenLimit: 8_192,
+    supportedGenerationMethods: ["generateContent"],
+    version: "2.5",
+  },
+];
+
+const fetchImpl: FetchLike = async (url) => ({
+  ok: true,
+  status: 200,
+  headers: { get: () => null },
+  json: async () => ({ models: catalog }),
+  text: async () => url.includes("models.md")
+    ? modelsMarkdown
+    : url.includes("pricing.md")
+      ? pricingMarkdown
+      : url.includes("deprecations.md")
+        ? deprecationsMarkdown
+        : "",
+});
+
+async function renderModelsPage(): Promise<string> {
+  return renderToStaticMarkup(await ModelsPage({ searchParams: Promise.resolve({}) }));
+}
+
+async function renderModelDetail(modelId: string): Promise<string> {
+  return renderToStaticMarkup(await ModelPage({
+    params: Promise.resolve({ id: modelId.split("/") }),
+  }));
+}
+
+beforeEach(() => {
+  navigationMock.push.mockReset();
+  navigationMock.search = "";
+  resetDb();
+});
+
+describe("Gemini evidence on model pages", () => {
+  it("shows claim freshness, lifecycle, sources, observation/expiry, and caveats on /models", async () => {
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+    const listing = await renderModelsPage();
+
+    expect(listing).toContain("Gemini 2.5 Flash-Lite");
+    expect(listing).toContain("Google evidence");
+    expect(listing).toContain("Free tier published for this exact model ID");
+    expect(listing).toContain("Access is limited to users with prior Gemini 2.5 model usage.");
+    expect(listing).toContain("observed");
+    expect(listing).toContain("expires");
+    expect(listing).toContain("Google Gemini API — Pricing");
+  });
+
+  it("shows withheld exact-ID pricing and lifecycle observations with links on model detail", async () => {
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+    const listingModels = queryModels({ sort: "live-first" });
+    const listMarkup = renderToStaticMarkup(createElement(ModelList, { models: listingModels }));
+    expect(listMarkup).toContain("Google evidence");
+
+    const detail = await renderModelDetail("gemini-3.5-flash");
+    expect(detail).toContain("Free access not confirmed");
+    expect(detail).toContain("Published pricing unknown");
+    expect(detail).toContain("Deprecated API alias → gemini-3.6-flash");
+    expect(detail).toContain("Google Gemini API — Deprecations");
+    expect(detail).toContain("Observed");
+    expect(detail).toContain("Expires");
+    expect(detail).toContain("Published pricing is not project eligibility");
+  });
+
+  it("marks a Gemini route stale if any required exact-ID observation is missing", async () => {
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+    getDb().prepare(
+      "DELETE FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+    ).run("gemini-2.5-flash-lite__google");
+
+    const model = getModelView("gemini-2.5-flash-lite");
+    const route = model?.routes.find((item) => item.availability.providerId === "google");
+    expect(route?.freshness).toBe("stale");
+
+    const listing = await renderModelsPage();
+    expect(listing).toContain("Stale");
+  });
+});

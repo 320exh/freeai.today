@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ModelView } from "@/lib/queries";
 import { AccessBadge, Caps, ConfidenceBadge, FreshnessBadge, OpenBadge, StatusIcon, StatusPill } from "./ui";
 import { formatNumber } from "@/lib/format";
+import { formatGeminiLifecycle, formatGeminiPricing } from "@/lib/collectors/gemini-evidence";
 
 const GRID = "md:grid md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_64px_64px_minmax(128px,1.35fr)] md:gap-4 md:items-center";
 
@@ -45,6 +46,12 @@ export function ModelCard({ m }: { m: ModelView }) {
   const hasFrozen = m.routes.some((r) => r.availability.collectionMode === "frozen");
   const hasSeed = m.routes.some((r) => r.availability.collectionMode === "seed");
   const hasLive = m.routes.some((r) => r.availability.collectionMode === "live");
+  const geminiRoute = m.routes.find((route) => route.provider.id === "google");
+  const geminiClaims = geminiRoute?.claimEvidence ?? [];
+  const geminiPricingClaim = geminiClaims.find((claim) => claim.claimKey === "pricing");
+  const geminiLifecycleClaim = geminiClaims.find((claim) => claim.claimKey === "lifecycle");
+  const geminiObservedAt = geminiClaims.map((claim) => claim.observedAt).sort().at(-1);
+  const geminiExpiresAt = geminiClaims.map((claim) => claim.expiresAt).sort()[0];
 
   function qualityText(): string {
     if (hasLive && (hasFrozen || hasSeed)) return "Mixed: live and non-live data";
@@ -76,6 +83,20 @@ export function ModelCard({ m }: { m: ModelView }) {
           <div className="text-[12px] text-[var(--fg-dim)] truncate">
             {[m.family, m.version, best ? best.provider.name : m.providerId].filter(Boolean).join(" · ")}
           </div>
+          {geminiRoute && geminiClaims.length > 0 && (
+            <div className="text-[10.5px] text-[var(--fg-mute)] mt-1 leading-relaxed">
+              Google evidence:{" "}
+              {geminiPricingClaim
+                ? `${formatGeminiPricing(geminiPricingClaim.value)} · ${geminiPricingClaim.freshness}`
+                : "pricing unknown"}
+              {geminiLifecycleClaim &&
+                ` · ${formatGeminiLifecycle(geminiLifecycleClaim.value)} · ${geminiLifecycleClaim.freshness}`}
+              {geminiObservedAt && ` · observed ${geminiObservedAt.slice(0, 10)}`}
+              {geminiExpiresAt && ` · expires ${geminiExpiresAt.slice(0, 10)}`}
+              {geminiClaims.length > 0 &&
+                ` · sources: ${Array.from(new Set(geminiClaims.map((claim) => claim.sourceTitle).filter(Boolean))).join(", ")}`}
+            </div>
+          )}
           {(hasFrozen || hasSeed) && <div className="text-[11px] text-[var(--fg-mute)] mt-0.5">{qualityText()}</div>}
         </div>
       </div>

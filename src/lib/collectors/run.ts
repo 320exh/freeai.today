@@ -16,11 +16,21 @@ import {
   GEMINI_CATALOG_SNAPSHOT,
   GEMINI_SOURCE_CATALOG_ID,
   GEMINI_SOURCE_CATALOG_URL,
+  GEMINI_SOURCE_CATALOG_API_ID,
   GEMINI_SOURCE_PRICING_ID,
+  GEMINI_SOURCE_PRICING_URL,
+  GEMINI_SOURCE_DEPRECATIONS_ID,
+  GEMINI_SOURCE_DEPRECATIONS_URL,
   GEMINI_SOURCE_RATELIMITS_ID,
   GEMINI_SOURCE_BILLING_ID,
   type GeminiModel,
 } from "./gemini";
+import {
+  buildGeminiOfficialEvidence,
+  GEMINI_EVIDENCE_MODEL_IDS,
+  isGeminiLifecycleExplicitlyShutdown,
+  isGeminiLifecycleServed,
+} from "./gemini-evidence";
 import {
   GroqCollector,
   GROQ_PROVIDER_ID,
@@ -91,6 +101,7 @@ export interface CollectorRunReport {
 export interface RunOptions {
   dryRun?: boolean;
   fetchImpl?: FetchLike;
+  officialDocsFetchImpl?: FetchLike;
   now?: Date;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -496,6 +507,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   let rawModels: GeminiModel[];
   let apiKey: string | undefined;
+  let apiCatalogIds = new Set<string>();
   try {
     apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY;
     if (apiKey) {
@@ -543,6 +555,11 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   }
 
   report.modelsDiscovered = rawModels.length;
+  apiCatalogIds = new Set(
+    rawModels
+      .map((model) => model.name.replace(/^models\//, ""))
+      .filter(Boolean),
+  );
 
   const prevRun = getDb()
     .prepare(
@@ -590,14 +607,120 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     );
   }
 
+  let officialEvidence: ReturnType<typeof buildGeminiOfficialEvidence> | null = null;
+  if (!isFrozen) {
+    try {
+      const documents = await collector.fetchOfficialDocuments({
+        timeoutMs: opts.timeoutMs ?? 15_000,
+        maxRetries: opts.maxRetries ?? 3,
+        fetchImpl: opts.officialDocsFetchImpl ?? opts.fetchImpl,
+        signal: opts.signal,
+      });
+      officialEvidence = buildGeminiOfficialEvidence({
+        modelIds: GEMINI_EVIDENCE_MODEL_IDS,
+        apiCatalogIds,
+        modelsMarkdown: documents.modelsMarkdown,
+        pricingMarkdown: documents.pricingMarkdown,
+        deprecationsMarkdown: documents.deprecationsMarkdown,
+        now,
+      });
+      if (officialEvidence.incompleteModelIds.length > 0) {
+        report.status = "partial";
+        report.warnings.push(
+          `Official Gemini evidence is incomplete for ${officialEvidence.incompleteModelIds.length} exact route ID(s): ${officialEvidence.incompleteModelIds.join(", ")}. Unconfirmed free routes will be withheld as unknown, not marked unavailable.`,
+        );
+      }
+    } catch (err) {
+      report.status = "failed";
+      report.errorMessage = `Official Gemini evidence refresh failed: ${err instanceof Error ? err.message : String(err)}`;
+      report.errors.push(report.errorMessage);
+      report.finishedAt = new Date().toISOString();
+      if (!dryRun) {
+        sink.recordRun({
+          id: uid("run"),
+          collector: GEMINI_PROVIDER_ID,
+          startedAt,
+          finishedAt: report.finishedAt,
+          status: "failed",
+          dryRun: false,
+          modelsDiscovered: report.modelsDiscovered,
+          freeModels: 0,
+          modelsAdded: 0,
+          modelsChanged: 0,
+          modelsRemoved: 0,
+          freeRoutesAdded: 0,
+          freeRoutesRemoved: 0,
+          errorCount: report.errors.length,
+          warningCount: report.warnings.length,
+          errorMessage: report.errorMessage,
+          summary: JSON.stringify(report, null, 2),
+        });
+      }
+      return report;
+    }
+  }
+
+  const routeModels = [...rawModels];
+  const syntheticModelIds = new Set<string>();
+  if (officialEvidence) {
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      if (!apiCatalogIds.has(modelId)) {
+        // Keep all configured exact IDs in the evidence pass. The route gate
+        // below decides whether pricing plus lifecycle/catalog evidence is
+        // enough to present it as a current free route.
+        routeModels.push({
+          name: `models/${modelId}`,
+          displayName: modelId,
+          supportedGenerationMethods: ["generateContent"],
+        });
+        syntheticModelIds.add(modelId);
+      }
+    }
+  }
+
   const normalized: NormalizedModel<GeminiModel>[] = [];
-  for (const raw of rawModels) {
+  for (const raw of routeModels) {
     try {
       if (!raw || !raw.name) {
         report.warnings.push("Skipped catalog entry with no name.");
         continue;
       }
-      normalized.push(normalizeGeminiModel(raw, GEMINI_PROVIDER_ID, isFrozen ? "frozen" : "live"));
+      const modelId = raw.name.replace(/^models\//, "");
+      const evidence = officialEvidence?.evidenceByModelId.get(modelId);
+      const normalizedModel = normalizeGeminiModel(
+        raw,
+        GEMINI_PROVIDER_ID,
+        isFrozen ? "frozen" : "live",
+        evidence?.pricing,
+      );
+
+      if (evidence) {
+        const canConfirmServing =
+          apiCatalogIds.has(modelId) || isGeminiLifecycleServed(evidence.lifecycle);
+        if (
+          isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle) ||
+          (normalizedModel.isFree && !canConfirmServing)
+        ) {
+          normalizedModel.isFree = false;
+          normalizedModel.availability = null;
+          normalizedModel.free = {
+            isFree: false,
+            pricingClass: "unknown",
+            accessType: "direct_api",
+            reason: isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle)
+              ? "Google explicitly documents this exact model ID as shut down."
+              : "Published pricing does not establish that this exact ID is currently served; catalog absence alone is not treated as unavailability.",
+          };
+        } else if (
+          evidence.lifecycle.status === "current_restricted" &&
+          normalizedModel.availability
+        ) {
+          normalizedModel.availability.status = "limited";
+          normalizedModel.availability.free.reason +=
+            " Google documents access as limited to users with prior model usage; project-specific eligibility remains unknown.";
+        }
+      }
+      normalized.push(normalizedModel);
     } catch (err) {
       report.errors.push(`Normalize failed for ${raw?.name ?? "?"}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -606,24 +729,66 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   const freeModels = normalized.filter((n) => n.isFree);
   report.freeModels = freeModels.length;
 
-  const catalogExternalIds = new Set(normalized.map((n) => n.model.id));
   const newFreeAvailIds = new Set(freeModels.map((n) => n.availability!.id));
 
   const db = getDb();
   const currentActive = db
-    .prepare("SELECT id FROM availability WHERE provider_id = ? AND data_origin = ? AND is_active = 1")
-    .all(GEMINI_PROVIDER_ID, "live_collector")
+    .prepare(
+      `SELECT id FROM availability
+        WHERE provider_id = ? AND is_active = 1
+          AND (data_origin = 'live_collector' OR model_id IN (${GEMINI_EVIDENCE_MODEL_IDS.map(() => "?").join(",")}))`,
+    )
+    .all(GEMINI_PROVIDER_ID, ...GEMINI_EVIDENCE_MODEL_IDS)
     .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
-  // Gemini sources are created up-front so every imported route links to all
-  // of them (catalog, pricing, rate-limits, billing).
+  // Gemini sources are created up-front so every imported route links to both
+  // exact-ID observations and the official lifecycle/pricing documentation.
   const [catalogSrc, pricingSrc, rateSrc, billingSrc] = !dryRun
     ? sink.ensureGeminiSources()
     : [GEMINI_SOURCE_CATALOG_ID, GEMINI_SOURCE_PRICING_ID, GEMINI_SOURCE_RATELIMITS_ID, GEMINI_SOURCE_BILLING_ID];
+  const linkedGeminiSources = [
+    catalogSrc,
+    GEMINI_SOURCE_CATALOG_API_ID,
+    pricingSrc,
+    GEMINI_SOURCE_DEPRECATIONS_ID,
+    rateSrc,
+    billingSrc,
+  ];
+
+  if (!dryRun && officialEvidence) {
+    for (const n of normalized) {
+      if (!GEMINI_EVIDENCE_MODEL_IDS.includes(n.model.id as (typeof GEMINI_EVIDENCE_MODEL_IDS)[number]) || n.isFree) {
+        continue;
+      }
+      const existingModel = syntheticModelIds.has(n.model.id)
+        ? db.prepare("SELECT id FROM models WHERE id = ?").get(n.model.id)
+        : null;
+      if (existingModel) continue;
+      const modelWrite = sink.upsertModelRow(n.model, {
+        sourceUrl: GEMINI_SOURCE_CATALOG_URL,
+        sourceNotes: syntheticModelIds.has(n.model.id)
+          ? "Exact Gemini model ID retained for current lifecycle and pricing evidence; project catalog listing is recorded separately."
+          : "Changed in Gemini catalog during live collection.",
+      });
+      if (modelWrite.added) {
+        report.newModels.push(n.model.id);
+        report.modelsAdded++;
+      } else if (modelWrite.changed) {
+        report.changedModels.push({ id: n.model.id, fields: modelWrite.changedFields });
+        report.modelsChanged++;
+      } else {
+        report.existingModels++;
+      }
+    }
+  }
 
   for (const n of freeModels) {
     const m = n.model;
     const a = n.availability!;
+    const evidence = officialEvidence?.evidenceByModelId.get(m.id);
+    const claimObservations = evidence
+      ? collector.getClaimEvidence(m.id, apiCatalogIds, evidence)
+      : [];
     try {
       if (dryRun) {
         const existingModel = db.prepare("SELECT * FROM models WHERE id = ?").get(m.id);
@@ -651,10 +816,17 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
           if (changed) report.changedFreeRoutes.push({ id: a.id, fields: ["status/price/access/limits"] });
         }
       } else {
-        const mr = sink.upsertModelRow(m, {
-          sourceUrl: GEMINI_SOURCE_CATALOG_URL,
-          sourceNotes: "Changed in Gemini catalog during live collection.",
-        });
+        const existingModel = syntheticModelIds.has(m.id)
+          ? db.prepare("SELECT id FROM models WHERE id = ?").get(m.id)
+          : null;
+        const mr = existingModel
+          ? { added: false, changed: false, changedFields: [] as string[] }
+          : sink.upsertModelRow(m, {
+              sourceUrl: GEMINI_SOURCE_CATALOG_URL,
+              sourceNotes: syntheticModelIds.has(m.id)
+                ? "Google documents this exact API alias/model ID as served; project catalog listing is recorded separately."
+                : "Changed in Gemini catalog during live collection.",
+            });
         if (mr.added) {
           report.newModels.push(m.id);
           report.modelsAdded++;
@@ -664,7 +836,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
         } else {
           report.existingModels++;
         }
-        const ar = sink.upsertAvailabilityRow(a, pricingSrc);
+        const ar = sink.upsertAvailabilityRow(a, pricingSrc, claimObservations);
         if (ar.added) {
           report.newFreeRoutes.push(a.id);
           report.freeRoutesAdded++;
@@ -675,7 +847,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
           report.changedFreeRoutes.push({ id: a.id, fields: ["status/price/access/limits"] });
           report.modelsChanged++;
         }
-        sink.linkSources(a.id, [catalogSrc, rateSrc, billingSrc]);
+        sink.linkSources(a.id, linkedGeminiSources);
       }
     } catch (err) {
       report.errors.push(`Write failed for ${m.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -685,18 +857,67 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   for (const currentId of currentActive) {
     if (newFreeAvailIds.has(currentId)) continue;
     const extId = externalIdFromGeminiAvailId(currentId);
-    const becamePaid = catalogExternalIds.has(extId);
-    const reason = becamePaid
-      ? "Model is still listed by Google but is no longer free (now paid-only)."
-      : "Model no longer present in the Gemini live catalog.";
+    const evidence = officialEvidence?.evidenceByModelId.get(extId);
+    const claimObservations = evidence
+      ? collector.getClaimEvidence(extId, apiCatalogIds, evidence)
+      : [];
     if (dryRun) {
       report.removedFreeRoutes.push(currentId);
     } else {
-      const removed = sink.markRemoved(currentId, reason, GEMINI_SOURCE_CATALOG_URL);
+      const routeStillServed =
+        apiCatalogIds.has(extId) || (!!evidence && isGeminiLifecycleServed(evidence.lifecycle));
+      const isShutdown = !!evidence && isGeminiLifecycleExplicitlyShutdown(evidence.lifecycle);
+      const reason = isShutdown
+        ? "Google explicitly documents this exact model ID as shut down."
+        : evidence && evidence.pricing.status !== "free"
+          ? evidence.pricing.status === "paid"
+            ? "Published pricing no longer establishes free-tier access for this exact ID; it may remain available as a paid route."
+            : "Published pricing for this exact ID is unknown or incomplete; withheld as unknown, not classified as paid or unavailable."
+          : evidence && !routeStillServed
+            ? "Google's current docs do not establish that this exact ID is still served. Catalog absence alone is not treated as unavailability."
+            : "Model no longer present in the Gemini live catalog; inference availability is unknown.";
+      const removed = isShutdown
+        ? sink.markRemoved(currentId, reason, GEMINI_SOURCE_DEPRECATIONS_URL, {
+            status: "unavailable",
+            sourceId: GEMINI_SOURCE_DEPRECATIONS_ID,
+            claimObservations,
+            linkedSourceIds: linkedGeminiSources,
+          })
+        : evidence
+          ? sink.markGeminiNotFree(
+              currentId,
+              reason,
+              pricingSrc,
+              claimObservations,
+              evidence.pricing.status === "free"
+                ? GEMINI_SOURCE_DEPRECATIONS_URL
+                : GEMINI_SOURCE_PRICING_URL,
+              linkedGeminiSources,
+            )
+          : sink.markRemoved(currentId, reason, GEMINI_SOURCE_CATALOG_URL);
       if (removed) {
         report.removedFreeRoutes.push(currentId);
         report.freeRoutesRemoved++;
       }
+    }
+  }
+
+  if (!dryRun && officialEvidence) {
+    for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+      const evidence = officialEvidence.evidenceByModelId.get(modelId);
+      if (!evidence) continue;
+      const reason = evidence.lifecycle.status === "shutdown"
+        ? "Google explicitly documents this exact model ID as shut down."
+        : evidence.pricing.status === "free"
+          ? "Published Free tier pricing is recorded separately from project eligibility and route availability."
+          : "Free-tier pricing or current serving status is not confirmed for this exact model ID.";
+      sink.ensureGeminiEvidenceRoute(
+        modelId,
+        pricingSrc,
+        collector.getClaimEvidence(modelId, apiCatalogIds, evidence),
+        reason,
+        linkedGeminiSources,
+      );
     }
   }
 

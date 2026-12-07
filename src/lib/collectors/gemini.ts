@@ -10,6 +10,11 @@ import {
   type NormalizedAvailabilityRow,
 } from "./openrouter";
 import type { Collector, RawModelListing, RawPricing, NormalizedAvailability } from "./types";
+import {
+  GEMINI_CLAIM_TTL_MS,
+  type GeminiOfficialEvidence,
+  type GeminiPricingEvidence,
+} from "./gemini-evidence";
 
 // ---------------------------------------------------------------------------
 // Official Google Gemini / Google AI Studio API — source of truth.
@@ -19,11 +24,11 @@ import type { Collector, RawModelListing, RawPricing, NormalizedAvailability } f
 //   - Live API:     GET https://generativelanguage.googleapis.com/v1beta/models
 //                   (REQUIRES ?key=API_KEY — verified: 403 without a key)
 //
-// Pricing (authoritative, published 2026-08-13):
+// Published pricing:
 //   https://ai.google.dev/gemini-api/docs/pricing
-//   Free-of-charge input/output tiers exist for: Gemini 2.5 Pro, 2.5 Flash,
-//   2.5 Flash-Lite, 2.5 Flash-Lite Preview, 2.0 Flash, 2.0 Flash-Lite, Gemma 4,
-//   and the embedding models.
+//   Current route claims are parsed from the official pricing page at refresh
+//   time. Replacement rates are only applied to a legacy ID when Google's
+//   deprecation page explicitly says requests route to that model at its rates.
 //
 // Rate limits:
 //   https://ai.google.dev/gemini-api/docs/rate-limits
@@ -44,13 +49,20 @@ export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta
 export const GEMINI_MODELS_URL = `${GEMINI_API_BASE}/models`;
 
 export const GEMINI_SOURCE_CATALOG_ID = "src-gemini-models-api";
-export const GEMINI_SOURCE_CATALOG_URL = "https://ai.google.dev/gemini-api/docs/models";
+export const GEMINI_SOURCE_CATALOG_URL = "https://aistudio.google.com/docs/models";
+export const GEMINI_SOURCE_CATALOG_API_ID = "src-gemini-catalog-api";
+export const GEMINI_SOURCE_CATALOG_API_URL = GEMINI_MODELS_URL;
 export const GEMINI_SOURCE_PRICING_ID = "src-gemini-pricing";
-export const GEMINI_SOURCE_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing";
+export const GEMINI_SOURCE_PRICING_URL = "https://aistudio.google.com/docs/pricing";
+export const GEMINI_SOURCE_DEPRECATIONS_ID = "src-gemini-deprecations";
+export const GEMINI_SOURCE_DEPRECATIONS_URL = "https://aistudio.google.com/docs/deprecations";
 export const GEMINI_SOURCE_RATELIMITS_ID = "src-gemini-rate-limits";
 export const GEMINI_SOURCE_RATELIMITS_URL = "https://ai.google.dev/gemini-api/docs/rate-limits";
 export const GEMINI_SOURCE_BILLING_ID = "src-gemini-billing";
 export const GEMINI_SOURCE_BILLING_URL = "https://ai.google.dev/gemini-api/docs/billing";
+export const GEMINI_MODELS_MARKDOWN_URL = "https://aistudio.google.com/docs/models.md";
+export const GEMINI_PRICING_MARKDOWN_URL = "https://aistudio.google.com/docs/pricing.md";
+export const GEMINI_DEPRECATIONS_MARKDOWN_URL = "https://aistudio.google.com/docs/deprecations.md";
 
 export interface GeminiModel {
   name: string; // e.g. "models/gemini-2.5-flash"
@@ -69,6 +81,12 @@ export interface GeminiModel {
 
 export interface GeminiCatalogResponse {
   models?: GeminiModel[];
+}
+
+export interface GeminiOfficialDocuments {
+  modelsMarkdown: string;
+  pricingMarkdown: string;
+  deprecationsMarkdown: string;
 }
 
 interface GeminiFreeTierEntry {
@@ -92,18 +110,18 @@ interface GeminiFreeTierEntry {
  * by the collector.
  */
 export const GEMINI_FREE_TIER: Record<string, GeminiFreeTierEntry> = {
-  "gemini-2.5-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-2.5-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
+  "gemini-2.5-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
+  "gemini-2.5-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Prior Gemini 2.5 model usage is required; project-specific eligibility is not inferred." },
   "gemini-2.5-flash-lite-preview": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
-  "gemini-2.5-pro": { free: true, inputPrice: 0, outputPrice: 0, tpm: 5_000_000, confidence: "likely" },
+  "gemini-2.5-pro": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
   "gemini-2.0-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
   "gemini-2.0-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
   "gemini-3-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-3.5-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-3.6-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-3.7-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: 3_000_000, confidence: "likely" },
-  "gemini-3.1-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
-  "gemini-3.5-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: 10_000_000, confidence: "likely" },
+  "gemini-3.5-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
+  "gemini-3.6-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
+  "gemini-3.7-flash": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Deprecated API alias; live collection must confirm its documented replacement-rate rule." },
+  "gemini-3.1-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely", notes: "Current route with a documented future shutdown date; per-project quotas are not inferred." },
+  "gemini-3.5-flash-lite": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
   "gemma-4": { free: true, inputPrice: 0, outputPrice: 0, tpm: null, confidence: "likely" },
   "gemini-embedding": { free: true, inputPrice: 0, outputPrice: 0, tpm: 500_000, confidence: "likely" },
   "gemini-embedding-2": { free: true, inputPrice: 0, outputPrice: 0, tpm: 500_000, confidence: "likely" },
@@ -169,6 +187,66 @@ export function parseCatalog(json: unknown): GeminiModel[] {
   return entries.map(parseCatalogModel);
 }
 
+async function fetchMarkdownWithRetry(url: string, opts: FetchOptions = {}): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const maxRetries = opts.maxRetries ?? 3;
+  const baseRetryMs = opts.baseRetryMs ?? 400;
+  const doFetch: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+
+    try {
+      const response = await doFetch(url, {
+        method: "GET",
+        headers: {
+          Accept: "text/markdown, text/plain;q=0.9, */*;q=0.1",
+          "User-Agent": "freeai.today-collector/1.0 (+https://freeai.today)",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (response.status === 429 || response.status >= 500) {
+        lastError = new CollectorHttpError(`Official docs HTTP ${response.status}`, response.status);
+      } else if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw new CollectorHttpError(`Official docs HTTP ${response.status}: ${body.slice(0, 200)}`, response.status);
+      } else {
+        const markdown = await response.text();
+        if (markdown.trim().length < 200) {
+          throw new CollectorHttpError("Official docs response was empty or unexpectedly short.");
+        }
+        return markdown;
+      }
+    } catch (error) {
+      clearTimeout(timer);
+      lastError = error;
+    }
+
+    if (attempt < maxRetries) {
+      const delayMs = baseRetryMs * Math.pow(2, attempt);
+      await new Promise<void>((resolve, reject) => {
+        const delayTimer = setTimeout(resolve, delayMs);
+        opts.signal?.addEventListener("abort", () => {
+          clearTimeout(delayTimer);
+          reject(new CollectorHttpError("Request aborted", undefined, "abort"));
+        }, { once: true });
+      });
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new CollectorHttpError("Official docs request failed", undefined, lastError);
+}
+
 function externalIdOf(name: string): string {
   return name.replace(/^models\//, "");
 }
@@ -222,16 +300,56 @@ function deriveModalities(raw: GeminiModel, id: string): {
 // Normalization
 // ---------------------------------------------------------------------------
 
-export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PROVIDER_ID, collectionMode: CollectionMode = "frozen"): NormalizedModel<GeminiModel> {
+export function normalizeModel(
+  raw: GeminiModel,
+  providerId: string = GEMINI_PROVIDER_ID,
+  collectionMode: CollectionMode = "frozen",
+  publishedPricing?: GeminiPricingEvidence,
+): NormalizedModel<GeminiModel> {
   const externalId = externalIdOf(raw.name);
   const modelId = externalId; // unprefixed — matches seed google model ids
   const availId = `${modelId}__${providerId}`;
 
   const entry = GEMINI_FREE_TIER[externalId];
-  const isFree = !!entry?.free;
+  const isFree = publishedPricing
+    ? publishedPricing.status === "free"
+    : !!entry?.free;
+  const inputPrice = publishedPricing
+    ? (publishedPricing.status === "free" ? 0 : null)
+    : entry?.inputPrice ?? null;
+  const outputPrice = publishedPricing
+    ? (publishedPricing.status === "free" ? 0 : null)
+    : entry?.outputPrice ?? null;
+  const tpm = publishedPricing ? null : entry?.tpm ?? null;
 
   let free: FreeClassification;
-  if (!entry) {
+  if (publishedPricing?.status === "unknown") {
+    free = {
+      isFree: false,
+      pricingClass: "unknown",
+      accessType: "direct_api",
+      reason: "The current official pricing page did not establish Free tier pricing for this exact ID.",
+    };
+  } else if (publishedPricing?.status === "paid") {
+    free = {
+      isFree: false,
+      pricingClass: "paid",
+      accessType: "direct_api",
+      reason: "The current official pricing page does not list free-of-charge input and output for this exact ID.",
+    };
+  } else if (publishedPricing?.status === "free") {
+    const pricingBasis = publishedPricing.basis === "documented_alias"
+      ? `Google explicitly routes this ID to ${publishedPricing.pricingModelId ?? "a replacement"} at replacement rates.`
+      : "Google's pricing page lists this exact model ID.";
+    free = {
+      isFree: true,
+      pricingClass: "free_tier",
+      accessType: "direct_api",
+      reason:
+        `Published Google Free tier pricing: input and output are free of charge. ${pricingBasis} ` +
+        "This does not establish the configured project's eligibility, billing state, quotas, or inference success.",
+    };
+  } else if (!entry) {
     free = {
       isFree: false,
       pricingClass: "unknown",
@@ -246,8 +364,8 @@ export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PRO
       reason: `Paid-only on the Gemini API (input $${entry.inputPrice}/M, output $${entry.outputPrice}/M). ${entry.notes ?? ""}`.trim(),
     };
   } else {
-    const tpmNote = entry.tpm != null
-      ? `Per-model token-rate limit: ${entry.tpm.toLocaleString()} TPM (from Google's official rate-limits docs).`
+    const tpmNote = tpm != null
+      ? `Per-model token-rate limit: ${tpm.toLocaleString()} TPM (from Google's official rate-limits docs).`
       : "Per-model token-rate limit not published as a fixed value.";
     free = {
       isFree: true,
@@ -287,21 +405,21 @@ export function normalizeModel(raw: GeminiModel, providerId: string = GEMINI_PRO
   };
 
   let availability: NormalizedAvailabilityRow | null = null;
-  if (isFree && entry) {
+  if (isFree && (entry || publishedPricing?.status === "free")) {
     availability = {
       id: availId,
       modelId,
       providerId: GEMINI_PROVIDER_ID,
       accessType: "direct_api" as AccessType,
       status: "available",
-      confidence: entry.confidence,
+      confidence: entry?.confidence ?? "likely",
       isFree: true,
       pricingClass: "free_tier",
       free,
-      inputPricePerMillion: entry.inputPrice,
-      outputPricePerMillion: entry.outputPrice,
+      inputPricePerMillion: inputPrice,
+      outputPricePerMillion: outputPrice,
       rateLimitRpm: null,
-      rateLimitTpm: entry.tpm,
+      rateLimitTpm: tpm,
       dailyLimit: null,
       monthlyLimit: null,
        requiresApiKey: true,
@@ -334,6 +452,75 @@ export class GeminiCollector {
     const url = apiKey ? `${GEMINI_MODELS_URL}?key=${encodeURIComponent(apiKey)}` : GEMINI_MODELS_URL;
     const json = await fetchJsonWithRetry(url, opts);
     return parseCatalog(json);
+  }
+
+  async fetchOfficialDocuments(opts: FetchOptions = {}): Promise<GeminiOfficialDocuments> {
+    const [modelsMarkdown, pricingMarkdown, deprecationsMarkdown] = await Promise.all([
+      fetchMarkdownWithRetry(GEMINI_MODELS_MARKDOWN_URL, opts),
+      fetchMarkdownWithRetry(GEMINI_PRICING_MARKDOWN_URL, opts),
+      fetchMarkdownWithRetry(GEMINI_DEPRECATIONS_MARKDOWN_URL, opts),
+    ]);
+    return { modelsMarkdown, pricingMarkdown, deprecationsMarkdown };
+  }
+
+  getClaimEvidence(
+    exactModelId: string,
+    apiCatalogIds: ReadonlySet<string>,
+    evidence: GeminiOfficialEvidence,
+  ) {
+    const lifecycleSourceIsDeprecations =
+      evidence.lifecycle.status === "deprecated_alias" ||
+      evidence.lifecycle.status === "scheduled_shutdown" ||
+      evidence.lifecycle.status === "shutdown";
+    return [
+      {
+        claimKey: "catalog_listing",
+        value: {
+          exactModelId,
+          listed: apiCatalogIds.has(exactModelId),
+          scope: "Exact ID in the models.list API response; catalog observation only.",
+          publicDocsMentioned: evidence.publicDocsMentioned,
+        },
+        freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
+        sourceId: GEMINI_SOURCE_CATALOG_API_ID,
+        sourceUrl: GEMINI_SOURCE_CATALOG_API_URL,
+        sourceTitle: "Google Gemini API — models.list",
+        confidence: "verified" as const,
+      },
+      {
+        claimKey: "pricing",
+        value: {
+          exactModelId,
+          classification: evidence.pricing.status === "free"
+            ? evidence.pricing.basis === "documented_alias" ? "free_tier_via_redirect" : "free_tier"
+            : evidence.pricing.status,
+          publishedFreeTier: evidence.pricing.status === "free",
+          pricingBasis: evidence.pricing.basis,
+          pricingModelId: evidence.pricing.pricingModelId,
+          input: evidence.pricing.input,
+          output: evidence.pricing.output,
+        },
+        freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
+        sourceId: GEMINI_SOURCE_PRICING_ID,
+        sourceUrl: GEMINI_SOURCE_PRICING_URL,
+        sourceTitle: "Google Gemini API — Pricing",
+        confidence: "verified" as const,
+      },
+      {
+        claimKey: "lifecycle",
+        value: {
+          exactModelId,
+          ...evidence.lifecycle,
+        },
+        freshnessTtlMs: GEMINI_CLAIM_TTL_MS,
+        sourceId: lifecycleSourceIsDeprecations ? GEMINI_SOURCE_DEPRECATIONS_ID : GEMINI_SOURCE_CATALOG_ID,
+        sourceUrl: lifecycleSourceIsDeprecations ? GEMINI_SOURCE_DEPRECATIONS_URL : GEMINI_SOURCE_CATALOG_URL,
+        sourceTitle: lifecycleSourceIsDeprecations
+          ? "Google Gemini API — Deprecations"
+          : "Google Gemini API — Models",
+        confidence: "verified" as const,
+      },
+    ];
   }
 
   // --- Generic Collector contract (used by the example orchestrator/registry) ---
