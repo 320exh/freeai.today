@@ -117,6 +117,21 @@ describe("SambaNova evidence in /models and model detail pages", () => {
     });
     expect(report.status).toBe("success");
 
+    for (const modelId of MODEL_IDS) {
+      getDb()
+        .prepare(
+          `INSERT INTO change_history
+            (id, entity_type, entity_id, field_changed, new_value, change_source, detected_at, notes)
+           VALUES (?, 'availability', ?, 'added', 'free_tier', 'collector:sambanova', ?, ?)`,
+        )
+        .run(
+          `historical-${modelId}`,
+          `${modelId}__sambanova`,
+          "2026-12-07T10:15:00.000Z",
+          `Historical audit fixture for ${modelId}: prior Free Tier eligibility/payment wording.`,
+        );
+    }
+
     const listing = await renderModelsPage();
     for (const modelId of MODEL_IDS) {
       expect(listing).toContain(`href="/models/${modelId}"`);
@@ -146,6 +161,37 @@ describe("SambaNova evidence in /models and model detail pages", () => {
       );
       expect(detail).toContain("Preview; for evaluation/developer experimentation only; not for production.");
       expect(detail).toContain("Limited capacity; may be removed at short notice.");
+      expect(detail).toContain(
+        `published Free Tier lists ${modelId} with limits of 20 RPM, 20 RPD, and 200,000 tokens/day.`,
+      );
+      expect(detail).toContain(
+        "These are published plan limits, not a quota confirmed for this configured account.",
+      );
+      expect(detail).toContain(
+        "This published information does not establish configured-account eligibility, payment status, or actual quota; per-token pricing and successful inference have not been confirmed.",
+      );
+      expect(detail).not.toContain("Free inference pricing; usage limits (rate / request / token caps) are");
+      expect(detail).not.toContain(
+        "Provider-specific usage limits (rate / request / token caps) were not specified by the source",
+      );
+      expect(detail).not.toContain(
+        "Direct provider free tier (e.g. Google AI Studio / Gemini API)",
+      );
+      const sambaNovaRouteRow = detail.match(
+        /<tr>[\s\S]*?href="\/providers\/sambanova"[\s\S]*?<\/tr>/,
+      )?.[0];
+      expect(sambaNovaRouteRow).toContain(
+        '<td class="num text-[12.5px] whitespace-nowrap">Unknown</td>',
+      );
+      expect(sambaNovaRouteRow).not.toContain(">Paid</td>");
+      expect(detail).toContain("Historical free-access audit");
+      expect(detail).toContain(
+        "Dated prior changes and notes are preserved for audit purposes; they are historical records",
+      );
+      expect(detail).toContain(`Historical · recorded Dec 7, 2026, 10:15 AM UTC`);
+      expect(detail).toContain(
+        `Historical audit fixture for ${modelId}: prior Free Tier eligibility/payment wording.`,
+      );
       expect(detail).toContain("Account-specific quota unknown");
       expect(detail).toContain("successful inference are not established");
       expect(detail).not.toContain("private-account-label");
@@ -189,6 +235,43 @@ describe("SambaNova evidence in /models and model detail pages", () => {
       expect(detail).toContain("Account-scoped catalog listing · expired");
       expect(detail).toContain("Published Free Tier inclusion and limits · expired");
       expect(detail).toContain("Configured-account Free Tier eligibility · expired");
+      expect(detail).toContain(
+        "The published Free Tier observation is expired; current plan inclusion and limits are not confirmed.",
+      );
+      expect(detail).not.toContain(`published Free Tier lists ${modelId} with limits of`);
+      expect(detail).not.toContain("Free inference pricing; usage limits (rate / request / token caps) are");
+      expect(
+        getModelView(modelId)?.routes.find(
+          (candidate) => candidate.availability.providerId === "sambanova",
+        )?.freshness,
+      ).toBe("stale");
+    }
+  });
+
+  it("does not present missing Free Tier evidence as a current limit or generic unlimited/unknown-source claim", async () => {
+    await runSambaNovaCollector({
+      apiKey: "test-secret-key",
+      fetchImpl: sambaNovaFetch(),
+    });
+    for (const modelId of MODEL_IDS) {
+      getDb()
+        .prepare(
+          "DELETE FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'free_plan_inclusion'",
+        )
+        .run(`${modelId}__sambanova`);
+    }
+
+    const listing = await renderModelsPage();
+    expect(listing).toContain("evidence stale or incomplete");
+    expect(listing).not.toContain("all required observations current");
+    for (const modelId of MODEL_IDS) {
+      const detail = await renderModelDetail(modelId);
+      expect(detail).toContain("Published Free Tier inclusion and limits · not evaluated");
+      expect(detail).toContain(
+        "No published Free Tier observation is available; plan inclusion and limits have not been evaluated.",
+      );
+      expect(detail).not.toContain(`published Free Tier lists ${modelId} with limits of`);
+      expect(detail).not.toContain("Free inference pricing; usage limits (rate / request / token caps) are");
       expect(
         getModelView(modelId)?.routes.find(
           (candidate) => candidate.availability.providerId === "sambanova",
