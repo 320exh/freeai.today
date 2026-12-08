@@ -4,7 +4,9 @@ import type { FetchLike } from "@/lib/collectors/openrouter";
 import { GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
 import { runGeminiCollector } from "@/lib/collectors/run";
 import { getDb, resetDb } from "@/lib/db";
-import { getModelView, queryModels } from "@/lib/queries";
+import { getLatestCollectorFreshnessRuns, getModelView, queryModels } from "@/lib/queries";
+import { getCollectorHealthStatuses } from "@/lib/collector-health";
+import { DataBanner } from "@/components/DataBanner";
 import ModelsPage from "@/app/(app)/models/page";
 import ModelPage from "@/app/(app)/models/[...id]/page";
 
@@ -81,6 +83,14 @@ const fetchImpl: FetchLike = async (url) => ({
         : "",
 });
 
+const incompleteFetch: FetchLike = async (url, init) => {
+  const response = await fetchImpl(url, init);
+  return {
+    ...response,
+    text: async () => url.includes("models.md") ? "" : response.text(),
+  };
+};
+
 async function renderModelsPage(): Promise<string> {
   return renderToStaticMarkup(await ModelsPage({ searchParams: Promise.resolve({}) }));
 }
@@ -98,6 +108,82 @@ beforeEach(() => {
 });
 
 describe("Gemini evidence on model pages", () => {
+  it("accepts 24 refreshed claims in a partial run, including two evaluated unknown prices", async () => {
+    const report = await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+    expect(report.status).toBe("partial");
+
+    const googleRefresh = getLatestCollectorFreshnessRuns().find(({ collectorId }) => collectorId === "google");
+    expect(googleRefresh).toMatchObject({
+      latestRunStatus: "partial",
+      refreshComplete: true,
+      refreshedClaimCount: 24,
+      requiredClaimCount: 24,
+    });
+    expect(getCollectorHealthStatuses().find(({ id }) => id === "google")).toMatchObject({
+      state: "healthy",
+      healthy: true,
+      refreshComplete: true,
+      refreshedClaimCount: 24,
+      requiredClaimCount: 24,
+    });
+
+    const pricingRows = getDb().prepare(
+      `SELECT availability_id, value_json
+         FROM availability_claim_evidence
+        WHERE claim_key = 'pricing'
+          AND availability_id IN (${GEMINI_EVIDENCE_MODEL_IDS.map(() => "?").join(",")})`,
+    ).all(...GEMINI_EVIDENCE_MODEL_IDS.map((id) => `${id}__google`)) as {
+      availability_id: string;
+      value_json: string;
+    }[];
+    const unknownPricingIds = pricingRows
+      .filter(({ value_json }) => JSON.parse(value_json).classification === "unknown")
+      .map(({ availability_id }) => availability_id.replace(/__google$/, ""))
+      .sort();
+    expect(unknownPricingIds).toEqual(["gemini-3.5-flash", "gemini-3.7-flash"]);
+
+    const listing = await renderModelsPage();
+    expect(listing).not.toContain('href="/models/gemini-3.5-flash"');
+    expect(listing).not.toContain('href="/models/gemini-3.7-flash"');
+    const banner = renderToStaticMarkup(await DataBanner());
+    expect(banner).toContain("Gemini evidence refreshed");
+    expect(banner).not.toContain("refresh incomplete");
+  });
+
+  it("keeps freshness stale when an incomplete run retains an expired required claim", async () => {
+    const firstRunAt = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    await runGeminiCollector({ apiKey: "mock-key", now: firstRunAt, fetchImpl });
+    const incompleteRunAt = new Date();
+    const report = await runGeminiCollector({
+      apiKey: "mock-key",
+      now: incompleteRunAt,
+      fetchImpl: incompleteFetch,
+    });
+    expect(report.status).toBe("partial");
+
+    const retainedLifecycle = getDb().prepare(
+      `SELECT observed_at
+         FROM availability_claim_evidence
+        WHERE availability_id = ? AND claim_key = 'lifecycle'`,
+    ).get("gemini-2.5-flash-lite__google") as { observed_at: string };
+    expect(retainedLifecycle.observed_at).toBe(firstRunAt.toISOString());
+
+    const googleRefresh = getLatestCollectorFreshnessRuns().find(({ collectorId }) => collectorId === "google");
+    expect(googleRefresh).toMatchObject({
+      latestRunStatus: "partial",
+      refreshComplete: false,
+      refreshedClaimCount: 16,
+      requiredClaimCount: 24,
+    });
+    const googleHealth = getCollectorHealthStatuses().find(({ id }) => id === "google");
+    expect(googleHealth).toMatchObject({ state: "stale", healthy: false, refreshComplete: false });
+
+    const model = getModelView("gemini-2.5-flash-lite");
+    expect(model?.routes.find((route) => route.availability.providerId === "google")?.freshness).toBe("stale");
+    const banner = renderToStaticMarkup(await DataBanner());
+    expect(banner).toContain("latest Gemini partial refresh incomplete (16/24 required claims refreshed,");
+  });
+
   it("shows claim freshness, lifecycle, sources, observation/expiry, and caveats on /models", async () => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
     const listing = await renderModelsPage();

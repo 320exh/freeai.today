@@ -394,19 +394,21 @@ export default async function AdminPage({
               const label = status.state === "healthy" ? "Healthy" : status.state === "failing" ? "Failing" : "Stale";
               const detail = status.consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT
                 ? `Last ${status.consecutiveFailures} non-dry runs failed`
-                : `Last successful run ${status.lastSuccessAgeLabel}`;
+                : status.id === "google"
+                  ? `${status.refreshComplete ? "Complete evidence refresh" : "Incomplete evidence refresh"} ${status.lastRefreshAgeLabel} · ${status.refreshedClaimCount ?? 0}/${status.requiredClaimCount ?? 24} required claims`
+                  : `Last successful run ${status.lastRefreshAgeLabel}`;
 
               return (
                 <li key={status.id}>
                   <Tag tone={tone} title={detail}>
-                    {status.name}: {label} · {status.lastSuccessAgeLabel}
+                    {status.name}: {label} · {status.lastRefreshAgeLabel}
                   </Tag>
                 </li>
               );
             })}
           </ul>
           <p className="text-[11.5px] text-[var(--fg-mute)]">
-            Stale after {COLLECTOR_STALE_AFTER_MS / 3_600_000} hours without success; marked failing after{" "}
+            Stale after {COLLECTOR_STALE_AFTER_MS / 3_600_000} hours without success or a complete Gemini evidence refresh; marked failing after{" "}
             {CONSECUTIVE_FAILURE_LIMIT} consecutive failed non-dry runs.
           </p>
         </div>

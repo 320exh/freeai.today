@@ -7,6 +7,7 @@ import {
   formatCollectorHealthStatus,
   getCollectorHealthStatuses,
 } from "@/lib/collector-health";
+import { GEMINI_CLAIM_TTL_MS, GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
 
 const db = getDb();
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
@@ -33,18 +34,53 @@ function insertRun(
   );
 }
 
+function insertGeminiClaims(observedAt: string, omittedClaim?: { modelId: string; claimKey: string }) {
+  const insert = db.prepare(
+    `INSERT INTO availability_claim_evidence
+      (availability_id, claim_key, value_json, source_id, source_url, observed_at, freshness_ttl_ms, confidence)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'verified')`,
+  );
+  for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+    const availabilityId = `${modelId}__google`;
+    const pricingClassification = modelId === "gemini-3.5-flash" || modelId === "gemini-3.7-flash"
+      ? "unknown"
+      : "free_tier";
+    const claims = [
+      ["catalog_listing", { exactModelId: modelId, listed: false, publicDocsMentioned: false }],
+      ["pricing", { exactModelId: modelId, classification: pricingClassification, publishedFreeTier: pricingClassification !== "unknown" }],
+      ["lifecycle", { exactModelId: modelId, status: "current" }],
+    ] as const;
+    for (const [claimKey, value] of claims) {
+      if (omittedClaim?.modelId === modelId && omittedClaim.claimKey === claimKey) continue;
+      insert.run(
+        availabilityId,
+        claimKey,
+        JSON.stringify(value),
+        "mock-gemini-source",
+        "https://example.com/gemini",
+        observedAt,
+        GEMINI_CLAIM_TTL_MS,
+      );
+    }
+  }
+}
+
 describe("collector health", () => {
   beforeEach(() => {
     db.prepare("DELETE FROM collector_runs").run();
+    db.prepare("DELETE FROM availability_claim_evidence WHERE source_id = 'mock-gemini-source'").run();
   });
 
   afterEach(() => {
     db.prepare("DELETE FROM collector_runs").run();
+    db.prepare("DELETE FROM availability_claim_evidence WHERE source_id = 'mock-gemini-source'").run();
   });
 
-  it("returns healthy statuses for recent successful runs and ignores dry-run failures", () => {
+  it("returns healthy statuses for fresh collectors and ignores dry-run failures", () => {
     insertRun("health-openrouter", "openrouter", "success", new Date(NOW - 4 * 60 * 60_000).toISOString());
-    insertRun("health-google", "google", "success", new Date(NOW - 30 * 60_000).toISOString());
+    const googleFinishedAt = new Date(NOW - 30 * 60_000).toISOString();
+    insertRun("health-google", "google", "partial", googleFinishedAt);
+    insertGeminiClaims(googleFinishedAt);
     insertRun("health-groq", "groq", "success", new Date(NOW - 5 * 60 * 60_000).toISOString());
     insertRun("health-sambanova", "sambanova", "success", new Date(NOW - 10 * 60_000).toISOString());
     for (let i = 0; i < CONSECUTIVE_FAILURE_LIMIT; i++) {
@@ -59,12 +95,18 @@ describe("collector health", () => {
 
     const statuses = getCollectorHealthStatuses(NOW);
 
-    expect(statuses.map(({ id, name, state, lastSuccessAgeLabel }) => ({ id, name, state, lastSuccessAgeLabel }))).toEqual([
-      { id: "openrouter", name: "OpenRouter", state: "healthy", lastSuccessAgeLabel: "4 h ago" },
-      { id: "google", name: "Google AI (Gemini)", state: "healthy", lastSuccessAgeLabel: "30 min ago" },
-      { id: "groq", name: "Groq", state: "healthy", lastSuccessAgeLabel: "5 h ago" },
-      { id: "sambanova", name: "SambaNova Cloud", state: "healthy", lastSuccessAgeLabel: "10 min ago" },
+    expect(statuses.map(({ id, name, state, lastRefreshAgeLabel }) => ({ id, name, state, lastRefreshAgeLabel }))).toEqual([
+      { id: "openrouter", name: "OpenRouter", state: "healthy", lastRefreshAgeLabel: "4 h ago" },
+      { id: "google", name: "Google AI (Gemini)", state: "healthy", lastRefreshAgeLabel: "30 min ago" },
+      { id: "groq", name: "Groq", state: "healthy", lastRefreshAgeLabel: "5 h ago" },
+      { id: "sambanova", name: "SambaNova Cloud", state: "healthy", lastRefreshAgeLabel: "10 min ago" },
     ]);
+    expect(statuses.find(({ id }) => id === "google")).toMatchObject({
+      refreshComplete: true,
+      refreshedClaimCount: 24,
+      requiredClaimCount: 24,
+    });
+    expect(formatCollectorHealthStatus(statuses.find(({ id }) => id === "google")!)).toContain("complete evidence refresh");
     expect(collectorHealthExitCode(statuses)).toBe(0);
     expect(statuses.map(formatCollectorHealthStatus).join("\n")).not.toContain("private collector error detail");
   });
@@ -84,12 +126,12 @@ describe("collector health", () => {
     expect(openrouter).toMatchObject({
       state: "stale",
       healthy: false,
-      lastSuccessAgeMinutes: Math.floor((COLLECTOR_STALE_AFTER_MS + 60_000) / 60_000),
-      lastSuccessAgeLabel: "6 h ago",
+      lastRefreshAgeMinutes: Math.floor((COLLECTOR_STALE_AFTER_MS + 60_000) / 60_000),
+      lastRefreshAgeLabel: "6 h ago",
     });
-    expect(google).toMatchObject({ state: "stale", healthy: false, lastSuccessAgeLabel: "never" });
+    expect(google).toMatchObject({ state: "stale", healthy: false, lastRefreshAgeLabel: "never" });
     expect(formatCollectorHealthStatus(openrouter!)).toContain("OpenRouter: last successful run 6 h ago");
-    expect(formatCollectorHealthStatus(google!)).toContain("Google AI (Gemini): last successful run never");
+    expect(formatCollectorHealthStatus(google!)).toContain("Google AI (Gemini): no evidence refresh recorded never");
     expect(collectorHealthExitCode(statuses)).toBe(1);
   });
 
@@ -118,13 +160,32 @@ describe("collector health", () => {
       state: "failing",
       healthy: false,
       consecutiveFailures: CONSECUTIVE_FAILURE_LIMIT,
-      lastSuccessAgeMinutes: 30,
-      lastSuccessAgeLabel: "30 min ago",
+      lastRefreshAgeMinutes: 1,
+      lastRefreshAgeLabel: "1 min ago",
     });
     const formattedGoogle = formatCollectorHealthStatus(google!);
     expect(formattedGoogle).toContain(`last ${CONSECUTIVE_FAILURE_LIMIT} non-dry runs failed`);
     expect(formattedGoogle).not.toContain("private collector error detail");
     expect(groq).toMatchObject({ state: "healthy", healthy: true, consecutiveFailures: 0 });
     expect(collectorHealthExitCode(statuses)).toBe(1);
+  });
+
+  it("keeps Gemini health stale when a partial refresh leaves one required claim untouched", () => {
+    const startedAt = new Date(NOW - 30 * 60_000).toISOString();
+    insertRun("health-google-incomplete", "google", "partial", startedAt);
+    insertGeminiClaims(startedAt, { modelId: "gemini-2.5-flash-lite", claimKey: "lifecycle" });
+
+    const google = getCollectorHealthStatuses(NOW).find(({ id }) => id === "google")!;
+
+    expect(google).toMatchObject({
+      state: "stale",
+      healthy: false,
+      latestRunStatus: "partial",
+      refreshComplete: false,
+      refreshedClaimCount: 23,
+      requiredClaimCount: 24,
+    });
+    expect(formatCollectorHealthStatus(google)).toContain("partial evidence refresh incomplete");
+    expect(formatCollectorHealthStatus(google)).toContain("23/24 required claims refreshed");
   });
 });

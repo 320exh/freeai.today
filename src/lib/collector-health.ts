@@ -1,5 +1,5 @@
 import { getDb } from "./db";
-import { getCollectionAge, getLatestCollectorSuccesses } from "./collector-freshness";
+import { getCollectionAge, getLatestCollectorFreshness } from "./collector-freshness";
 import { REGISTERED_COLLECTORS, type RegisteredCollectorId } from "./collectors/registry";
 
 export const CONSECUTIVE_FAILURE_LIMIT = 3;
@@ -9,9 +9,13 @@ export interface CollectorHealthStatus {
   name: string;
   state: "healthy" | "stale" | "failing";
   healthy: boolean;
-  lastSuccessAgeMinutes: number | null;
-  lastSuccessAgeLabel: string;
+  lastRefreshAgeMinutes: number | null;
+  lastRefreshAgeLabel: string;
   consecutiveFailures: number;
+  latestRunStatus: string | null;
+  refreshComplete: boolean;
+  refreshedClaimCount: number | null;
+  requiredClaimCount: number | null;
 }
 
 interface RunStatusRow {
@@ -20,8 +24,8 @@ interface RunStatusRow {
 
 export function getCollectorHealthStatuses(now = Date.now()): CollectorHealthStatus[] {
   const db = getDb();
-  const lastSuccessByCollector = new Map(
-    getLatestCollectorSuccesses().map(({ collectorId, finishedAt }) => [collectorId, finishedAt]),
+  const refreshByCollector = new Map(
+    getLatestCollectorFreshness().map((refresh) => [refresh.collectorId, refresh]),
   );
   const recentRunsStatement = db.prepare(
     `SELECT status
@@ -33,7 +37,7 @@ export function getCollectorHealthStatuses(now = Date.now()): CollectorHealthSta
   );
 
   return REGISTERED_COLLECTORS.map(({ id, name }) => {
-    const lastSuccess = lastSuccessByCollector.get(id);
+    const refresh = refreshByCollector.get(id);
     const recentRuns: RunStatusRow[] = recentRunsStatement.all(id, CONSECUTIVE_FAILURE_LIMIT).map((row) => ({
       status: typeof row.status === "string" ? row.status : "",
     }));
@@ -43,16 +47,16 @@ export function getCollectorHealthStatuses(now = Date.now()): CollectorHealthSta
       consecutiveFailures++;
     }
 
-    const age = lastSuccess
-      ? getCollectionAge(lastSuccess, now)
+    const age = refresh
+      ? getCollectionAge(refresh.finishedAt, now)
       : { label: "never", isStale: true };
-    const parsedSuccessAt = lastSuccess ? Date.parse(lastSuccess) : Number.NaN;
-    const lastSuccessAgeMinutes = Number.isFinite(parsedSuccessAt)
-      ? Math.max(0, Math.floor((now - parsedSuccessAt) / 60_000))
+    const parsedRefreshAt = refresh ? Date.parse(refresh.finishedAt) : Number.NaN;
+    const lastRefreshAgeMinutes = Number.isFinite(parsedRefreshAt)
+      ? Math.max(0, Math.floor((now - parsedRefreshAt) / 60_000))
       : null;
     const failureStreak = recentRuns.length >= CONSECUTIVE_FAILURE_LIMIT &&
       consecutiveFailures === CONSECUTIVE_FAILURE_LIMIT;
-    const stale = age.isStale || !lastSuccess;
+    const stale = age.isStale || !refresh || (id === "google" && !refresh.refreshComplete);
     const state = failureStreak ? "failing" : stale ? "stale" : "healthy";
 
     return {
@@ -60,9 +64,13 @@ export function getCollectorHealthStatuses(now = Date.now()): CollectorHealthSta
       name,
       state,
       healthy: state === "healthy",
-      lastSuccessAgeMinutes,
-      lastSuccessAgeLabel: age.label,
+      lastRefreshAgeMinutes,
+      lastRefreshAgeLabel: age.label,
       consecutiveFailures,
+      latestRunStatus: refresh?.latestRunStatus ?? null,
+      refreshComplete: refresh?.refreshComplete ?? false,
+      refreshedClaimCount: refresh?.refreshedClaimCount ?? null,
+      requiredClaimCount: refresh?.requiredClaimCount ?? null,
     };
   });
 }
@@ -76,5 +84,16 @@ export function formatCollectorHealthStatus(status: CollectorHealthStatus): stri
   const failureNote = status.consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT
     ? `; last ${CONSECUTIVE_FAILURE_LIMIT} non-dry runs failed`
     : "";
-  return `[${label}] ${status.name}: last successful run ${status.lastSuccessAgeLabel}${failureNote}`;
+  if (status.id === "google") {
+    const coverage = status.requiredClaimCount === null
+      ? "no required claim coverage recorded"
+      : `${status.refreshedClaimCount ?? 0}/${status.requiredClaimCount} required claims refreshed`;
+    const outcome = status.refreshComplete
+      ? "complete evidence refresh"
+      : status.latestRunStatus
+        ? `${status.latestRunStatus} evidence refresh incomplete`
+        : "no evidence refresh recorded";
+    return `[${label}] ${status.name}: ${outcome} ${status.lastRefreshAgeLabel} (${coverage})${failureNote}`;
+  }
+  return `[${label}] ${status.name}: last successful run ${status.lastRefreshAgeLabel}${failureNote}`;
 }

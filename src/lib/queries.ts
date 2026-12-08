@@ -1,6 +1,6 @@
 import { getDb, isSeeded } from "./db";
 import { seedDatabase } from "./seed";
-import { getLatestCollectorSuccesses } from "./collector-freshness";
+import { getLatestCollectorFreshness } from "./collector-freshness";
 import { expirationSortValue, isExpiringWithinDays } from "./expiring";
 import type { QuickSearchEntry } from "./quick-search";
 import type {
@@ -1759,17 +1759,9 @@ export function getLastCollectorRuns(limit = 20): CollectorRunRow[] {
     .all(limit).map(rowToCollectorRun);
 }
 
-export interface LatestSuccessfulCollectorRun {
-  providerName: string;
-  finishedAt: string;
-}
-
-export function getLatestSuccessfulCollectorRuns(): LatestSuccessfulCollectorRun[] {
+export function getLatestCollectorFreshnessRuns() {
   ensureSeeded();
-  return getLatestCollectorSuccesses().map(({ providerName, finishedAt }) => ({
-    providerName,
-    finishedAt,
-  }));
+  return getLatestCollectorFreshness();
 }
 
 export function getDashboardStats(): DashboardStats {

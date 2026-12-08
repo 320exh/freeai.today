@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DataBanner } from "@/components/DataBanner";
 import { getDb } from "@/lib/db";
-import { getLatestSuccessfulCollectorRuns } from "@/lib/queries";
+import { getLatestCollectorFreshnessRuns } from "@/lib/queries";
 import { COLLECTOR_STALE_AFTER_MS, getCollectionAge } from "@/lib/collector-freshness";
 
 describe("collector freshness", () => {
@@ -28,7 +28,7 @@ describe("collector freshness", () => {
     expect(getCollectionAge("not-a-timestamp", now)).toEqual({ label: "unknown", isStale: true });
   });
 
-  it("returns only the latest fully successful non-dry-run time per provider", () => {
+  it("uses the latest Gemini run for evidence freshness and successful runs for other collectors", () => {
     const db = getDb();
     db.prepare("DELETE FROM collector_runs").run();
     const insert = db.prepare(
@@ -60,16 +60,40 @@ describe("collector freshness", () => {
     insertRun("google-dry-run", "google", "2026-12-03T12:00:00.000Z", "success", 1);
     insertRun("openrouter-success", "openrouter", "2026-12-03T09:00:00.000Z", "success");
 
-    const runs = getLatestSuccessfulCollectorRuns();
+    const runs = getLatestCollectorFreshnessRuns();
     expect(runs).toEqual([
-      { providerName: "Google AI (Gemini)", finishedAt: "2026-12-02T10:00:00.000Z" },
-      { providerName: "OpenRouter", finishedAt: "2026-12-03T09:00:00.000Z" },
+      {
+        collectorId: "google",
+        providerName: "Google AI (Gemini)",
+        finishedAt: "2026-12-03T11:00:00.000Z",
+        latestRunStatus: "partial",
+        refreshComplete: false,
+        refreshedClaimCount: 0,
+        requiredClaimCount: 24,
+      },
+      {
+        collectorId: "openrouter",
+        providerName: "OpenRouter",
+        finishedAt: "2026-12-03T09:00:00.000Z",
+        latestRunStatus: "success",
+        refreshComplete: true,
+        refreshedClaimCount: null,
+        requiredClaimCount: null,
+      },
     ]);
     expect(JSON.stringify(runs)).not.toContain("private");
-    expect(Object.keys(runs[0]).sort()).toEqual(["finishedAt", "providerName"]);
+    expect(Object.keys(runs[0]).sort()).toEqual([
+      "collectorId",
+      "finishedAt",
+      "latestRunStatus",
+      "providerName",
+      "refreshComplete",
+      "refreshedClaimCount",
+      "requiredClaimCount",
+    ]);
   });
 
-  it("renders a stale warning with only provider and age details", async () => {
+  it("renders an incomplete Gemini refresh warning without private run details", async () => {
     const db = getDb();
     const finishedAt = new Date(Date.now() - COLLECTOR_STALE_AFTER_MS - 60_000).toISOString();
     db.prepare(
@@ -89,7 +113,7 @@ describe("collector freshness", () => {
     const markup = renderToStaticMarkup(await DataBanner());
     expect(markup).toContain('role="note" data-tone="warn"');
     expect(markup).toContain("Google AI (Gemini)");
-    expect(markup).toContain("last collected");
+    expect(markup).toContain("latest Gemini success refresh incomplete (0/24 required claims refreshed,");
     expect(markup).toContain("h ago");
     expect(markup).not.toContain("private error detail");
     expect(markup).not.toContain("private run summary");
