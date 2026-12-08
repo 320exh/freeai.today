@@ -786,6 +786,56 @@ function routeFreshnessWithClaims(
   }
 
   if (
+    availability.providerId === "sambanova" &&
+    availability.collectionMode === "live" &&
+    ["live_collector", "production"].includes(availability.dataOrigin ?? "") &&
+    ["likely", "live_verified"].includes(base)
+  ) {
+    const exactModelId = availability.modelId;
+    const requiredClaims = [
+      "catalog_listing",
+      "free_plan_inclusion",
+      "preview_restriction",
+      "capacity_restriction",
+      "account_eligibility",
+      "pricing",
+    ];
+    const observations = new Map(claimEvidence.map((observation) => [observation.claimKey, observation]));
+    const values = new Map(
+      requiredClaims.map((claimKey) => {
+        const value = observations.get(claimKey)?.value;
+        return [
+          claimKey,
+          value && typeof value === "object" ? (value as Record<string, unknown>) : {},
+        ];
+      }),
+    );
+    const limits = values.get("free_plan_inclusion")?.rateLimits;
+    const rateLimits =
+      limits && typeof limits === "object" ? (limits as Record<string, unknown>) : null;
+
+    if (
+      !requiredClaims.every((claimKey) => observations.get(claimKey)?.freshness === "current") ||
+      requiredClaims.some((claimKey) => values.get(claimKey)?.exactModelId !== exactModelId) ||
+      values.get("catalog_listing")?.listed !== true ||
+      values.get("free_plan_inclusion")?.included !== true ||
+      typeof rateLimits?.rpm !== "number" ||
+      typeof rateLimits?.rpd !== "number" ||
+      typeof rateLimits?.tpd !== "number" ||
+      rateLimits.tpdUnit !== "tokens/day" ||
+      !["confirmed", "unknown"].includes(String(values.get("preview_restriction")?.status)) ||
+      !["confirmed", "unknown"].includes(String(values.get("capacity_restriction")?.status)) ||
+      values.get("account_eligibility")?.status !== "unknown" ||
+      values.get("account_eligibility")?.evaluation !== "checked" ||
+      values.get("pricing")?.classification !== "unknown" ||
+      values.get("pricing")?.evaluation !== "checked"
+    ) {
+      return "stale";
+    }
+    return base;
+  }
+
+  if (
     availability.dataOrigin !== "live_collector" ||
     availability.collectionMode !== "live" ||
     !["likely", "live_verified"].includes(base)

@@ -41,6 +41,7 @@ import {
 } from "./groq";
 import {
   SambaNovaCollector,
+  getSambaNovaClaimEvidence,
   SAMBANOVA_PROVIDER_ID,
   SAMBANOVA_CATALOG_SNAPSHOT,
   SAMBANOVA_MODELS_DOC_URL,
@@ -1354,8 +1355,8 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
         signal: opts.signal,
       });
       report.warnings.push(
-        "Live discovery used the authenticated /v1/models catalog and official Free Tier table. " +
-          "The configured key is assumed to belong to a no-payment-method Free Tier account; SambaNova does not expose the account tier in the catalog.",
+        "Live discovery used an account-scoped authenticated catalog plus public model and Free Tier documents. " +
+          "Catalog membership does not establish account tier, linked-payment status, actual quota, per-token pricing, or successful inference.",
       );
       rawModels = collector.getCatalogModels();
     } else {
@@ -1495,6 +1496,7 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
   const [modelsSource, apiSource, rateLimitsSource] = !dryRun
     ? sink.ensureSambaNovaSources()
     : [SAMBANOVA_SOURCE_MODELS_ID, SAMBANOVA_SOURCE_API_ID, SAMBANOVA_SOURCE_RATELIMITS_ID];
+  const modelsDocument = collector.getModelsDocument();
 
   for (const normalizedModel of freeModels) {
     const model = normalizedModel.model;
@@ -1545,7 +1547,19 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
           report.existingModels++;
         }
 
-        const availabilityResult = sink.upsertAvailabilityRow(availability, rateLimitsSource);
+        const claimObservations = modelsDocument
+          ? getSambaNovaClaimEvidence(
+              model.id,
+              rawModels,
+              collector.getFreeTierEntries(),
+              modelsDocument,
+            )
+          : [];
+        const availabilityResult = sink.upsertAvailabilityRow(
+          availability,
+          rateLimitsSource,
+          claimObservations,
+        );
         if (availabilityResult.added) {
           report.newFreeRoutes.push(availability.id);
           report.freeRoutesAdded++;

@@ -52,6 +52,13 @@ export function ModelCard({ m }: { m: ModelView }) {
   const geminiLifecycleClaim = geminiClaims.find((claim) => claim.claimKey === "lifecycle");
   const geminiObservedAt = geminiClaims.map((claim) => claim.observedAt).sort().at(-1);
   const geminiExpiresAt = geminiClaims.map((claim) => claim.expiresAt).sort()[0];
+  const sambaNovaRoute = m.routes.find((route) => route.provider.id === "sambanova");
+  const sambaNovaClaims = sambaNovaRoute?.claimEvidence ?? [];
+  const sambaNovaCatalogClaim = sambaNovaClaims.find((claim) => claim.claimKey === "catalog_listing");
+  const sambaNovaFreePlanClaim = sambaNovaClaims.find((claim) => claim.claimKey === "free_plan_inclusion");
+  const sambaNovaAccountClaim = sambaNovaClaims.find((claim) => claim.claimKey === "account_eligibility");
+  const sambaNovaEvidenceCurrent =
+    sambaNovaClaims.length === 6 && sambaNovaClaims.every((claim) => claim.freshness === "current");
 
   function qualityText(): string {
     if (hasLive && (hasFrozen || hasSeed)) return "Mixed: live and non-live data";
@@ -95,6 +102,28 @@ export function ModelCard({ m }: { m: ModelView }) {
               {geminiExpiresAt && ` · expires ${geminiExpiresAt.slice(0, 10)}`}
               {geminiClaims.length > 0 &&
                 ` · sources: ${Array.from(new Set(geminiClaims.map((claim) => claim.sourceTitle).filter(Boolean))).join(", ")}`}
+            </div>
+          )}
+          {sambaNovaRoute && (
+            <div className="text-[10.5px] text-[var(--fg-mute)] mt-1 leading-relaxed">
+              SambaNova evidence:{" "}
+              {sambaNovaCatalogClaim?.freshness === "current" &&
+              (sambaNovaCatalogClaim.value as { listed?: unknown } | null)?.listed === true
+                ? "account-scoped catalog listed"
+                : sambaNovaCatalogClaim
+                  ? "account-scoped catalog observation expired"
+                  : "account-scoped catalog not evaluated"}
+              {" · "}
+              {sambaNovaFreePlanClaim
+                ? `published Free Tier limits (not account-specific) · ${sambaNovaFreePlanClaim.freshness}`
+                : "published Free Tier limits not evaluated"}
+              {" · "}
+              {sambaNovaAccountClaim &&
+              (sambaNovaAccountClaim.value as { status?: unknown } | null)?.status === "unknown"
+                ? "account eligibility unknown"
+                : "account eligibility not evaluated"}
+              {" · "}
+              {sambaNovaEvidenceCurrent ? "all required observations current" : "evidence stale or incomplete"}
             </div>
           )}
           {(hasFrozen || hasSeed) && <div className="text-[11px] text-[var(--fg-mute)] mt-0.5">{qualityText()}</div>}

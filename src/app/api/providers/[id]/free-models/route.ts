@@ -34,7 +34,11 @@ export const GET = withRequestLogging(
             freeQuotaPeriod: av.freeQuotaPeriod,
             dailyLimit: av.dailyLimit,
             rateLimitRpm: av.rateLimitRpm,
-            requiresPaymentMethod: av.requiresPaymentMethod,
+            requiresPaymentMethod:
+              id === "sambanova" && !av.paymentRequirementKnown
+                ? null
+                : av.requiresPaymentMethod,
+            paymentRequirementKnown: av.paymentRequirementKnown,
             dataOrigin: av.dataOrigin,
             lastVerifiedAt: av.lastVerifiedAt,
             verificationConfidence: av.verificationConfidence,
