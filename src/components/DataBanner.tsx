@@ -1,4 +1,4 @@
-import { getDataState, getLatestSuccessfulCollectorRuns } from "@/lib/queries";
+import { getDataState, getLatestCollectorFreshnessRuns } from "@/lib/queries";
 import { getCollectionAge } from "@/lib/collector-freshness";
 
 /**
@@ -8,11 +8,11 @@ import { getCollectionAge } from "@/lib/collector-freshness";
  */
 export async function DataBanner() {
   const state = getDataState();
-  const collectorRuns = getLatestSuccessfulCollectorRuns();
-  const freshness = collectorRuns.map((run) => ({
-    ...run,
-    ...getCollectionAge(run.finishedAt),
-  }));
+  const collectorRuns = getLatestCollectorFreshnessRuns();
+  const freshness = collectorRuns.map((run) => {
+    const age = getCollectionAge(run.finishedAt);
+    return { ...run, ...age, isStale: !run.refreshComplete || age.isStale };
+  });
   const hasNoLiveCollectionHistory = state.hasLive && freshness.length === 0;
   const collectionIsStale = hasNoLiveCollectionHistory || freshness.some((run) => run.isStale);
 
@@ -63,7 +63,17 @@ function CollectionFreshnessNotice({
   runs,
   missingHistory,
 }: {
-  runs: Array<{ providerName: string; finishedAt: string; label: string; isStale: boolean }>;
+  runs: Array<{
+    collectorId: string;
+    providerName: string;
+    finishedAt: string;
+    label: string;
+    isStale: boolean;
+    latestRunStatus: string;
+    refreshComplete: boolean;
+    refreshedClaimCount: number | null;
+    requiredClaimCount: number | null;
+  }>;
   missingHistory: boolean;
 }) {
   if (runs.length === 0 && !missingHistory) return null;
@@ -73,7 +83,11 @@ function CollectionFreshnessNotice({
       {runs.map((run) => (
         <span key={`${run.providerName}-${run.finishedAt}`}>
           <Label tone={run.isStale ? "warn" : "ok"}>{run.providerName}</Label>{" "}
-          last collected {run.label}
+          {run.collectorId === "google"
+            ? run.refreshComplete
+              ? `Gemini evidence refreshed ${run.label}`
+              : `latest Gemini ${run.latestRunStatus} refresh incomplete (${run.refreshedClaimCount ?? 0}/${run.requiredClaimCount ?? 24} required claims refreshed, ${run.label})`
+            : `last collected ${run.label}`}
         </span>
       ))}
       {missingHistory && <span>Live collector data has no recorded successful run.</span>}
