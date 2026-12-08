@@ -4,6 +4,7 @@ import { GEMINI_EVIDENCE_MODEL_IDS } from "./collectors/gemini-evidence";
 export const COLLECTOR_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
 const GEMINI_CLAIM_KEYS = ["catalog_listing", "pricing", "lifecycle"] as const;
+/** One of each required claim key for every exact model ID in the Gemini set. */
 const GEMINI_REQUIRED_CLAIM_COUNT = GEMINI_EVIDENCE_MODEL_IDS.length * GEMINI_CLAIM_KEYS.length;
 const GEMINI_LIFECYCLE_STATUSES = new Set([
   "current",
@@ -90,10 +91,15 @@ function isEvaluatedGeminiClaim(row: GeminiEvidenceRow, modelId: string): boolea
   }
 }
 
-function countGeminiClaimsRefreshedInRun(db: ReturnType<typeof getDb>, run: GeminiRunRow): number {
+function getGeminiRunClaimCoverage(
+  db: ReturnType<typeof getDb>,
+  run: GeminiRunRow,
+): { refreshedClaimCount: number; allRequiredClaimsRefreshed: boolean } {
   const startedAt = Date.parse(run.started_at);
   const finishedAt = Date.parse(run.finished_at ?? "");
-  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt) || finishedAt < startedAt) return 0;
+  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt) || finishedAt < startedAt) {
+    return { refreshedClaimCount: 0, allRequiredClaimsRefreshed: false };
+  }
 
   const availabilityIds = GEMINI_EVIDENCE_MODEL_IDS.map((id) => `${id}__google`);
   const rows = db.prepare(
@@ -106,7 +112,7 @@ function countGeminiClaimsRefreshedInRun(db: ReturnType<typeof getDb>, run: Gemi
     rows.map((row) => [`${row.availability_id}\u0000${row.claim_key}`, row]),
   );
 
-  let count = 0;
+  const refreshedClaimKeys = new Set<string>();
   for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
     for (const claimKey of GEMINI_CLAIM_KEYS) {
       const row = rowsByKey.get(`${modelId}__google\u0000${claimKey}`);
@@ -119,11 +125,18 @@ function countGeminiClaimsRefreshedInRun(db: ReturnType<typeof getDb>, run: Gemi
         observedAt + row.freshness_ttl_ms >= finishedAt &&
         isEvaluatedGeminiClaim(row, modelId)
       ) {
-        count++;
+        refreshedClaimKeys.add(`${modelId}\u0000${claimKey}`);
       }
     }
   }
-  return count;
+
+  const allRequiredClaimsRefreshed = GEMINI_EVIDENCE_MODEL_IDS.every((modelId) =>
+    GEMINI_CLAIM_KEYS.every((claimKey) => refreshedClaimKeys.has(`${modelId}\u0000${claimKey}`)),
+  );
+  return {
+    refreshedClaimCount: refreshedClaimKeys.size,
+    allRequiredClaimsRefreshed,
+  };
 }
 
 /**
@@ -173,7 +186,7 @@ export function getLatestCollectorFreshness(): LatestCollectorFreshness[] {
   ).get() as GeminiRunRow | undefined;
 
   if (latestGeminiRun) {
-    const refreshedClaimCount = countGeminiClaimsRefreshedInRun(db, latestGeminiRun);
+    const coverage = getGeminiRunClaimCoverage(db, latestGeminiRun);
     const canComplete =
       (latestGeminiRun.status === "success" || latestGeminiRun.status === "partial") &&
       (latestGeminiRun.error_count ?? 0) === 0;
@@ -182,8 +195,8 @@ export function getLatestCollectorFreshness(): LatestCollectorFreshness[] {
       providerName: latestGeminiRun.provider_name,
       finishedAt: latestGeminiRun.finished_at ?? latestGeminiRun.started_at,
       latestRunStatus: latestGeminiRun.status,
-      refreshComplete: canComplete && refreshedClaimCount === GEMINI_REQUIRED_CLAIM_COUNT,
-      refreshedClaimCount,
+      refreshComplete: canComplete && coverage.allRequiredClaimsRefreshed,
+      refreshedClaimCount: coverage.refreshedClaimCount,
       requiredClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
     });
   }

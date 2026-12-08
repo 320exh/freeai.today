@@ -170,10 +170,28 @@ describe("collector health", () => {
     expect(collectorHealthExitCode(statuses)).toBe(1);
   });
 
-  it("keeps Gemini health stale when a partial refresh leaves one required claim untouched", () => {
+  it("rejects 24 evidence rows when one required per-ID claim is missing", () => {
     const startedAt = new Date(NOW - 30 * 60_000).toISOString();
     insertRun("health-google-incomplete", "google", "partial", startedAt);
     insertGeminiClaims(startedAt, { modelId: "gemini-2.5-flash-lite", claimKey: "lifecycle" });
+    db.prepare(
+      `INSERT INTO availability_claim_evidence
+        (availability_id, claim_key, value_json, source_id, source_url, observed_at, freshness_ttl_ms, confidence)
+       VALUES (?, 'catalog_listing', ?, 'mock-gemini-source', 'https://example.com/gemini', ?, ?, 'verified')`,
+    ).run(
+      "gemini-not-in-required-set__google",
+      JSON.stringify({
+        exactModelId: "gemini-not-in-required-set",
+        listed: false,
+        publicDocsMentioned: false,
+      }),
+      startedAt,
+      GEMINI_CLAIM_TTL_MS,
+    );
+    const totalEvidenceRows = db.prepare(
+      "SELECT COUNT(*) AS count FROM availability_claim_evidence WHERE source_id = 'mock-gemini-source'",
+    ).get() as { count: number };
+    expect(totalEvidenceRows.count).toBe(24);
 
     const google = getCollectorHealthStatuses(NOW).find(({ id }) => id === "google")!;
 
