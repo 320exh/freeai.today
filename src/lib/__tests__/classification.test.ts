@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getAllModels, getAvailability, getFreeModels, queryModels, isFreeAccess, isRouteFree, getCrossProviderRoutes, freeRoutePriceLabel } from "@/lib/queries";
+import { getAllModels, getAvailability, getFreeModels, queryModels, isFreeAccess, isRouteFree, getCrossProviderRoutes, freeRoutePriceLabel, reportedTokenPriceLabel } from "@/lib/queries";
 import { getDb } from "@/lib/db";
 import type { Availability } from "@/lib/types";
 
@@ -64,7 +64,14 @@ describe("M4: canonical free-access classification (isRouteFree + freeRoutePrice
 
   it("genuinely priced free route preserves $X/M in display", () => {
     expect(isRouteFree("free_tier", 0.5, 0.5)).toBe(true);
-    expect(freeRoutePriceLabel("free_tier", 0.5, 0.5)).toBe("$0.5/M in");
+    expect(freeRoutePriceLabel("free_tier", 0.5, 0.5)).toBe("Reported: $0.5/M in · $0.5/M out");
+  });
+
+  it("shows source-reported token rates without claiming they apply after a free quota", () => {
+    expect(reportedTokenPriceLabel(0, 0)).toBeNull();
+    expect(reportedTokenPriceLabel(0.5, 1.25)).toBe("$0.5/M in · $1.25/M out");
+    expect(freeRoutePriceLabel("free_tier", 0.5, 1.25))
+      .toBe("Reported: $0.5/M in · $1.25/M out");
   });
 
   it("getCrossProviderRoutes classifies a free_local + null-price row as free", () => {

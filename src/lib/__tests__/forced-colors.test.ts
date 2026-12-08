@@ -20,6 +20,22 @@ describe("forced-colors status labels", () => {
       .toContain("Confidence:</span>Likely");
   });
 
+  it("uses listing language for fresh live-provider observations without implying inference success", () => {
+    for (const providerId of ["groq", "openrouter", "google", "sambanova"]) {
+      const html = renderToStaticMarkup(createElement(StatusPill, {
+        status: "available",
+        showContext: true,
+        providerId,
+        dataOrigin: "live_collector",
+        collectionMode: "live",
+        freshness: "likely",
+      }));
+
+      expect(html).toContain("Status:</span>Listed");
+      expect(html.toLowerCase()).toContain("inference");
+    }
+  });
+
   it("labels OpenRouter catalog evidence as listed, or last listed when stale", () => {
     const common = {
       status: "available" as const,
