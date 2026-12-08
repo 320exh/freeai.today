@@ -28,7 +28,7 @@ describe("collector freshness", () => {
     expect(getCollectionAge("not-a-timestamp", now)).toEqual({ label: "unknown", isStale: true });
   });
 
-  it("uses the latest Gemini run for evidence freshness and successful runs for other collectors", () => {
+  it("uses the latest Gemini run and treats legacy non-Gemini runs without expectations as incomplete", () => {
     const db = getDb();
     db.prepare("DELETE FROM collector_runs").run();
     const insert = db.prepare(
@@ -70,20 +70,32 @@ describe("collector freshness", () => {
         refreshComplete: false,
         refreshedClaimCount: 0,
         requiredClaimCount: 24,
+        evidenceCoverage: {
+          requiredClaimCount: 24,
+          refreshedClaimCount: 0,
+          missingClaimCount: 24,
+          staleClaimCount: 0,
+          unevaluatedClaimCount: 0,
+          freshUnknownClaimCount: 0,
+          expiringSoonClaimCount: 0,
+          complete: false,
+        },
       },
       {
         collectorId: "openrouter",
         providerName: "OpenRouter",
         finishedAt: "2026-12-03T09:00:00.000Z",
         latestRunStatus: "success",
-        refreshComplete: true,
+        refreshComplete: false,
         refreshedClaimCount: null,
         requiredClaimCount: null,
+        evidenceCoverage: null,
       },
     ]);
     expect(JSON.stringify(runs)).not.toContain("private");
     expect(Object.keys(runs[0]).sort()).toEqual([
       "collectorId",
+      "evidenceCoverage",
       "finishedAt",
       "latestRunStatus",
       "providerName",

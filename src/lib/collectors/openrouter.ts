@@ -160,12 +160,24 @@ export function getOpenRouterClaimEvidence(
   ];
 }
 
-export function getOpenRouterUnlistedEvidence(modelId: string): ClaimEvidenceObservation {
-  return {
-    claimKey: "catalog_listing",
-    value: { exactModelId: modelId, listed: false },
-    freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
-  };
+export function getOpenRouterUnlistedEvidence(modelId: string): ClaimEvidenceObservation[] {
+  return [
+    {
+      claimKey: "catalog_listing",
+      value: { exactModelId: modelId, listed: false },
+      freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
+    },
+    {
+      claimKey: "pricing",
+      value: {
+        exactModelId: modelId,
+        reportedPrices: null,
+        classification: "unknown",
+        reason: "This exact ID is absent from the current catalog; its current price was not reported.",
+      },
+      freshnessTtlMs: OPENROUTER_CLAIM_TTL_MS,
+    },
+  ];
 }
 
 // ---------------------------------------------------------------------------
