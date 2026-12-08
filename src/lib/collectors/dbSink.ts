@@ -467,55 +467,67 @@ export class DbCollectorSink implements CollectorSink {
 
   ensureSambaNovaProvider(): void {
     const db = getDb();
+    const existing = db.prepare("SELECT data_origin FROM providers WHERE id = ?")
+      .get(SAMBANOVA_PROVIDER_ID) as { data_origin?: string } | undefined;
+    if (existing?.data_origin === "production") return;
+
     db.prepare(
       `INSERT OR IGNORE INTO providers
         (id, name, category, website_url, api_docs_url, pricing_url, has_free_tier,
          requires_payment_method, requires_signup, status, terms_restrictions, data_origin,
          verification_confidence, last_verified_at)
        VALUES (?, 'SambaNova Cloud', 'direct_api', 'https://sambanova.ai',
-        'https://docs.sambanova.ai/docs/en/get-started/quickstart.md',
-        ?, 1, 0, 1, 'limited',
-        'Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
-        'live_collector', 'likely', ?)`
+         'https://docs.sambanova.ai/docs/en/get-started/quickstart.md',
+         ?, 1, NULL, 1, 'limited',
+         'Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
+         'live_collector', 'likely', ?)`
     ).run(SAMBANOVA_PROVIDER_ID, SAMBANOVA_RATE_LIMITS_URL, this.today);
     db.prepare(
-      `UPDATE providers SET name='SambaNova Cloud', category='direct_api', website_url='https://sambanova.ai',
-        api_docs_url='https://docs.sambanova.ai/docs/en/get-started/quickstart.md', pricing_url=?,
-        has_free_tier=1, requires_payment_method=0, requires_signup=1, status='limited',
-        terms_restrictions='Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
-        data_origin='live_collector', verification_confidence='likely', last_verified_at=?
+       `UPDATE providers SET name='SambaNova Cloud', category='direct_api', website_url='https://sambanova.ai',
+         api_docs_url='https://docs.sambanova.ai/docs/en/get-started/quickstart.md', pricing_url=?,
+         has_free_tier=1, requires_payment_method=NULL, requires_signup=1, status='limited',
+         terms_restrictions='Free Tier models are Preview/evaluation-only, not for production, and may be removed at short notice.',
+         data_origin='live_collector', verification_confidence='likely', last_verified_at=?
        WHERE id=?`
     ).run(SAMBANOVA_RATE_LIMITS_URL, this.today, SAMBANOVA_PROVIDER_ID);
   }
 
   ensureSambaNovaSources(): [string, string, string] {
     const db = getDb();
-    const ensure = (id: string, url: string, title: string, notes: string) => {
+    const ensure = (
+      id: string,
+      url: string,
+      title: string,
+      notes: string,
+      sourceType: "official_docs" | "official_api" = "official_docs",
+    ) => {
       db.prepare(
         `INSERT INTO sources
           (id, url, title, source_type, provider_id, is_verified, reliability, date_last_checked, last_checked_at, notes)
-         VALUES (?, ?, ?, 'official_docs', ?, 1, 'verified', ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, 1, 'verified', ?, ?, ?)
          ON CONFLICT(url) DO UPDATE SET last_checked_at=excluded.last_checked_at,
-           date_last_checked=excluded.date_last_checked`
-      ).run(id, url, title, SAMBANOVA_PROVIDER_ID, this.today, this.today, notes);
+           date_last_checked=excluded.date_last_checked, title=excluded.title,
+           source_type=excluded.source_type, notes=excluded.notes`
+      ).run(id, url, title, sourceType, SAMBANOVA_PROVIDER_ID, this.today, this.today, notes);
     };
     ensure(
       SAMBANOVA_SOURCE_MODELS_ID,
       SAMBANOVA_MODELS_DOC_URL,
       "SambaNova Cloud — Models",
-      "Official SambaCloud model inventory and supported modalities.",
+      "Official SambaCloud model inventory, Preview/evaluation restrictions, and capacity/removal notice.",
     );
     ensure(
       SAMBANOVA_SOURCE_API_ID,
       SAMBANOVA_MODELS_API_URL,
-      "SambaNova Cloud — Models API",
-      "Authenticated GET /v1/models used for current account-scoped catalog discovery; schema documented in SambaNova's official OpenAPI specification.",
+      "SambaNova Cloud — authenticated account catalog",
+      "Account-scoped authenticated GET /v1/models; no account identifiers, tier, or payment details are stored in public evidence.",
+      "official_api",
     );
     ensure(
       SAMBANOVA_SOURCE_RATELIMITS_ID,
       SAMBANOVA_RATE_LIMITS_URL,
       "SambaNova Cloud — Free Tier rate limits",
-      "Authoritative Free Tier membership and per-model RPM, RPD, and TPD.",
+      "Published Free Tier model membership and per-model RPM, RPD, and TPD (tokens/day); not account-specific quotas or per-token pricing.",
     );
     return [
       SAMBANOVA_SOURCE_MODELS_ID,
@@ -690,35 +702,67 @@ export class DbCollectorSink implements CollectorSink {
       const bv = b == null ? null : String(b);
       if (av !== bv) changes.push(field);
     };
-    cmp("status", existing.status, a.status);
-    cmp("access_type", existing.access_type, a.accessType);
-    cmp("free_quota_value", existing.free_quota_value, a.freeQuotaValue ?? null);
-    cmp("free_quota_unit", existing.free_quota_unit, a.freeQuotaUnit ?? null);
-    cmp("free_quota_period", existing.free_quota_period, a.freeQuotaPeriod ?? null);
+    // Automated observations may refresh a production row's claim-evidence
+    // history, but must not replace fields or review notes that were human
+    // attested on that row.
+    const effStatus = isProduction ? existing.status : a.status;
+    const effAccessType = isProduction ? existing.access_type : a.accessType;
+    const effFreeQuotaValue = isProduction ? existing.free_quota_value : a.freeQuotaValue ?? null;
+    const effFreeQuotaUnit = isProduction ? existing.free_quota_unit : a.freeQuotaUnit ?? null;
+    const effFreeQuotaPeriod = isProduction ? existing.free_quota_period : a.freeQuotaPeriod ?? null;
+    const effRequiresPaymentMethod = isProduction
+      ? existing.requires_payment_method
+      : bool(a.requiresPaymentMethod);
+    const effPaymentRequirementKnown = isProduction
+      ? existing.payment_requirement_known
+      : bool(a.paymentRequirementKnown ?? false);
+    const effInputPrice = isProduction ? existing.input_price_per_million : a.inputPricePerMillion;
+    const effOutputPrice = isProduction ? existing.output_price_per_million : a.outputPricePerMillion;
+    const effRateLimitRpm = isProduction ? existing.rate_limit_rpm : a.rateLimitRpm ?? null;
+    const effRateLimitTpm = isProduction ? existing.rate_limit_tpm : a.rateLimitTpm ?? null;
+    const effDailyLimit = isProduction ? existing.daily_limit : a.dailyLimit ?? null;
+    const effMonthlyLimit = isProduction ? existing.monthly_limit : a.monthlyLimit ?? null;
+    const effExpiresAt = isProduction ? existing.expires_at ?? null : a.expiresAt ?? null;
+    const effSourceUrl = isProduction ? existing.source_url : a.sourceUrl;
+    const effSourceTitle = isProduction ? existing.source_title : a.sourceTitle;
+    const effSourceType = isProduction ? existing.source_type : a.sourceType;
+    const effLastVerifiedAt = isProduction ? existing.last_verified_at : this.today;
+    const effIsActive = isProduction ? existing.is_active : 1;
+
+    cmp("status", existing.status, effStatus);
+    cmp("access_type", existing.access_type, effAccessType);
+    cmp("free_quota_value", existing.free_quota_value, effFreeQuotaValue);
+    cmp("free_quota_unit", existing.free_quota_unit, effFreeQuotaUnit);
+    cmp("free_quota_period", existing.free_quota_period, effFreeQuotaPeriod);
     cmp("collection_mode", existing.collection_mode, effCollectionMode);
     cmp("verification_confidence", existing.verification_confidence, effConfidence);
-    cmp("requires_payment_method", existing.requires_payment_method, bool(a.requiresPaymentMethod));
-    cmp("payment_requirement_known", existing.payment_requirement_known, bool(a.paymentRequirementKnown ?? false));
-    cmp("input_price_per_million", existing.input_price_per_million, a.inputPricePerMillion);
-    cmp("output_price_per_million", existing.output_price_per_million, a.outputPricePerMillion);
-    cmp("rate_limit_rpm", existing.rate_limit_rpm, a.rateLimitRpm ?? null);
-    cmp("rate_limit_tpm", existing.rate_limit_tpm, a.rateLimitTpm ?? null);
-    cmp("daily_limit", existing.daily_limit, a.dailyLimit ?? null);
-    cmp("monthly_limit", existing.monthly_limit, a.monthlyLimit ?? null);
-    cmp("expires_at", existing.expires_at ?? null, a.expiresAt ?? null);
+    cmp("requires_payment_method", existing.requires_payment_method, effRequiresPaymentMethod);
+    cmp("payment_requirement_known", existing.payment_requirement_known, effPaymentRequirementKnown);
+    cmp("input_price_per_million", existing.input_price_per_million, effInputPrice);
+    cmp("output_price_per_million", existing.output_price_per_million, effOutputPrice);
+    cmp("rate_limit_rpm", existing.rate_limit_rpm, effRateLimitRpm);
+    cmp("rate_limit_tpm", existing.rate_limit_tpm, effRateLimitTpm);
+    cmp("daily_limit", existing.daily_limit, effDailyLimit);
+    cmp("monthly_limit", existing.monthly_limit, effMonthlyLimit);
+    cmp("expires_at", existing.expires_at ?? null, effExpiresAt);
 
     const wasActive = existing.is_active === 1;
-    const reactivated = !wasActive;
+    const reactivated = !wasActive && !isProduction;
 
     // The standardized "why free" note is part of the canonical claim and must be
-    // kept current on every run (it embeds the last-checked date and the
-    // "usage limits not specified" caveat). Refresh it even when no other field
-    // changed, so live-collector rows never drift from the collector's contract.
-    const wantNotes = `${a.free.reason} (last checked ${this.today})`;
-    const notesChanged = (existing.verification_notes ?? "") !== wantNotes;
+    // kept current on non-production rows (it embeds the last-checked date).
+    // Human review notes on production rows are preserved verbatim.
+    const wantNotes = isProduction
+      ? existing.verification_notes ?? null
+      : `${a.free.reason} (last checked ${this.today})`;
+    const notesChanged = isProduction
+      ? false
+      : (existing.verification_notes ?? "") !== wantNotes;
 
     if (changes.length === 0 && !reactivated && !notesChanged) {
-      db.prepare("UPDATE availability SET last_verified_at = ? WHERE id = ?").run(this.today, a.id);
+      if (!isProduction) {
+        db.prepare("UPDATE availability SET last_verified_at = ? WHERE id = ?").run(this.today, a.id);
+      }
       this.recordClaims(a.id, claimObservations, sourceId);
       return { added: false, changed: false, reactivated: false };
     }
@@ -728,16 +772,16 @@ export class DbCollectorSink implements CollectorSink {
         verification_confidence=?, requires_payment_method=?, payment_requirement_known=?,
         input_price_per_million=?, output_price_per_million=?, rate_limit_rpm=?, rate_limit_tpm=?, daily_limit=?, monthly_limit=?,
         source_url=?, source_title=?, source_type=?,
-        expires_at=?, is_active=1, last_verified_at=?, verification_method=?,
+        expires_at=?, is_active=?, last_verified_at=?, verification_method=?,
         data_origin=?, collection_mode=?, verification_notes=?
        WHERE id=?`
-    ).run(
-      a.status, a.accessType, a.freeQuotaValue ?? null, a.freeQuotaUnit ?? null, a.freeQuotaPeriod ?? null,
-      effConfidence, bool(a.requiresPaymentMethod), bool(a.paymentRequirementKnown ?? false), a.inputPricePerMillion,
-      a.outputPricePerMillion, a.rateLimitRpm ?? null, a.rateLimitTpm ?? null, a.dailyLimit ?? null, a.monthlyLimit ?? null,
-      a.sourceUrl, a.sourceTitle, a.sourceType, a.expiresAt ?? null, this.today, effMethod, effDataOrigin,
-      effCollectionMode, wantNotes, a.id
-    );
+     ).run(
+       effStatus, effAccessType, effFreeQuotaValue, effFreeQuotaUnit, effFreeQuotaPeriod,
+       effConfidence, effRequiresPaymentMethod, effPaymentRequirementKnown, effInputPrice,
+       effOutputPrice, effRateLimitRpm, effRateLimitTpm, effDailyLimit, effMonthlyLimit,
+       effSourceUrl, effSourceTitle, effSourceType, effExpiresAt, effIsActive, effLastVerifiedAt, effMethod, effDataOrigin,
+       effCollectionMode, wantNotes, a.id
+     );
     this.linkSource(a.id, sourceId);
     this.recordClaims(a.id, claimObservations, sourceId);
 

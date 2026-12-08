@@ -845,7 +845,10 @@
             "$ref": "#/components/schemas/NullableInteger"
           },
           "requiresPaymentMethod": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "paymentRequirement": {
             "$ref": "#/components/schemas/PaymentRequirement"
@@ -1343,6 +1346,7 @@
           "dailyLimit",
           "rateLimitRpm",
           "requiresPaymentMethod",
+          "paymentRequirementKnown",
           "dataOrigin",
           "lastVerifiedAt",
           "verificationConfidence",
@@ -1380,6 +1384,12 @@
             "$ref": "#/components/schemas/NullableInteger"
           },
           "requiresPaymentMethod": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "paymentRequirementKnown": {
             "type": "boolean"
           },
           "dataOrigin": {

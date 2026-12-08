@@ -167,6 +167,20 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           <ol className="sheet ruled overflow-hidden">
             {m.routes.map(({ availability: a, provider: p, freshness, sources, claimEvidence }) => {
               const enriched = routeMap.get(a.id);
+              const sambaNovaClaimLabels = [
+                ["catalog_listing", "Account-scoped catalog listing"],
+                ["free_plan_inclusion", "Published Free Tier inclusion and limits"],
+                ["preview_restriction", "Preview / evaluation restriction"],
+                ["capacity_restriction", "Capacity / removal notice"],
+                ["account_eligibility", "Configured-account Free Tier eligibility"],
+                ["pricing", "Per-token pricing"],
+              ] as const;
+              const missingSambaNovaClaims =
+                p.id === "sambanova"
+                  ? sambaNovaClaimLabels.filter(
+                      ([claimKey]) => !claimEvidence.some((claim) => claim.claimKey === claimKey),
+                    )
+                  : [];
               return (
                 <li key={a.id} className="px-4 sm:px-5 py-4 flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-x-4 gap-y-2 flex-wrap">
@@ -213,8 +227,28 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                   </div>
 
                   <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 pl-[19px] pt-3 border-t border-dashed border-[var(--border)]">
-                    <Field label="Free quota" value={formatQuota(a)} />
-                    <Field label="Rate limit" value={a.rateLimitRpm ? `${a.rateLimitRpm}/min` : a.rateLimitTpm ? `${a.rateLimitTpm.toLocaleString()}/min tok` : "—"} />
+                    <Field
+                      label="Free quota"
+                      value={
+                        p.id === "sambanova" && a.dataOrigin !== "production"
+                          ? "Account-specific quota unknown"
+                          : formatQuota(a)
+                      }
+                      warn={p.id === "sambanova" && a.dataOrigin !== "production"}
+                    />
+                    <Field
+                      label="Rate limit"
+                      value={
+                        p.id === "sambanova" && a.dataOrigin !== "production"
+                          ? "Published plan limits below; account-specific limits unknown"
+                          : a.rateLimitRpm
+                            ? `${a.rateLimitRpm}/min`
+                            : a.rateLimitTpm
+                              ? `${a.rateLimitTpm.toLocaleString()}/min tok`
+                              : "—"
+                      }
+                      warn={p.id === "sambanova" && a.dataOrigin !== "production"}
+                    />
                     <Field
                       label="Payment"
                       value={a.paymentRequirementKnown ? (a.requiresPaymentMethod ? "Required" : "No card required") : "Unknown (not confirmed)"}
@@ -228,7 +262,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                   </dl>
 
                   <div className="pl-[19px] flex flex-col gap-2">
-                    {claimEvidence.length > 0 && (
+                    {(claimEvidence.length > 0 || p.id === "sambanova") && (
                       <div className="notice flex flex-col gap-2" data-tone={freshness === "likely" ? "info" : "warn"}>
                         <div className="flex items-center gap-2 flex-wrap">
                           <Signal tone="info">Automated source observation</Signal>
@@ -259,12 +293,26 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                 : null;
                             const claimLabel =
                               observation.claimKey === "catalog_listing"
-                                ? "Catalog listing"
+                                ? p.id === "sambanova"
+                                  ? "Account-scoped catalog listing"
+                                  : "Catalog listing"
                                 : observation.claimKey === "free_plan_inclusion"
-                                  ? "Free Plan inclusion"
+                                  ? p.id === "sambanova"
+                                    ? "Published Free Tier inclusion and limits"
+                                    : "Free Plan inclusion"
                                   : observation.claimKey === "lifecycle"
                                     ? "Lifecycle"
-                                    : "Published pricing";
+                                    : observation.claimKey === "preview_restriction"
+                                      ? "Preview / evaluation restriction"
+                                      : observation.claimKey === "capacity_restriction"
+                                        ? "Capacity / removal notice"
+                                        : observation.claimKey === "account_eligibility"
+                                          ? "Configured-account Free Tier eligibility"
+                                          : observation.claimKey === "pricing"
+                                            ? p.id === "sambanova"
+                                              ? "Per-token pricing"
+                                              : "Published pricing"
+                                            : "Source observation";
                             return (
                               <li key={observation.claimKey} className="flex flex-col gap-0.5">
                                 <div className="font-medium">
@@ -272,7 +320,10 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                   {observation.freshness === "current" ? "current" : "expired"}
                                 </div>
                                 <div>
-                                  {exactModelLabel}: <span className="mono break-all">{exactModelId}</span>
+                                  {p.id === "sambanova" && observation.claimKey === "catalog_listing"
+                                    ? "Configured API-key catalog model ID"
+                                    : exactModelLabel}
+                                  : <span className="mono break-all">{exactModelId}</span>
                                   {observation.claimKey === "catalog_listing" && (
                                     <>
                                       {" · "}
@@ -283,21 +334,53 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                                           : value.listed === true
                                             ? "listed"
                                             : "not listed"}
+                                      {p.id === "sambanova" && " · account-scoped; no account details disclosed"}
                                       {p.id === "google" &&
                                         ` · public docs ${value.publicDocsMentioned === true ? "mention this ID" : "do not mention this ID"}`}
                                     </>
                                   )}
                                   {observation.claimKey === "free_plan_inclusion" &&
-                                    ` · ${value.included === true ? "included" : "not included"}`}
+                                    ` · ${value.included === true ? "included" : "not included (not classified as paid)"}`}
                                 </div>
                                 {observation.claimKey === "free_plan_inclusion" && rateLimits && (
                                   <div className="text-[var(--fg-dim)]">
-                                    Published limits:{" "}
+                                    {p.id === "sambanova"
+                                      ? "Published Free Tier limits (not account-specific): "
+                                      : "Published limits: "}
                                     {[
                                       rateLimits.rpm != null ? `${rateLimits.rpm} RPM` : null,
                                       rateLimits.tpm != null ? `${rateLimits.tpm} TPM` : null,
                                       rateLimits.rpd != null ? `${rateLimits.rpd} RPD` : null,
+                                      rateLimits.tpd != null ? `${Number(rateLimits.tpd).toLocaleString()} TPD (${String(rateLimits.tpdUnit ?? "tokens/day")})` : null,
                                     ].filter(Boolean).join(" · ") || "not specified"}
+                                  </div>
+                                )}
+                                {p.id === "sambanova" && observation.claimKey === "preview_restriction" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    {value.status === "confirmed"
+                                      ? "Preview; for evaluation/developer experimentation only; not for production."
+                                      : "Unknown: the checked source did not establish this restriction for the exact model ID."}
+                                  </div>
+                                )}
+                                {p.id === "sambanova" && observation.claimKey === "capacity_restriction" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    {value.status === "confirmed"
+                                      ? "Limited capacity; may be removed at short notice."
+                                      : "Unknown: the checked source did not establish this restriction for the exact model ID."}
+                                  </div>
+                                )}
+                                {p.id === "sambanova" && observation.claimKey === "account_eligibility" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    {value.status === "unknown" && value.evaluation === "checked"
+                                      ? "Unknown (checked): the catalog does not expose account tier or linked-payment status."
+                                      : "Not evaluated."}
+                                  </div>
+                                )}
+                                {p.id === "sambanova" && observation.claimKey === "pricing" && (
+                                  <div className="text-[var(--fg-dim)]">
+                                    {value.classification === "unknown" && value.evaluation === "checked"
+                                      ? "Per-token pricing remains unknown in the checked limits source; limits are not prices."
+                                      : "Not evaluated."}
                                   </div>
                                 )}
                                 {observation.claimKey === "pricing" && (
@@ -337,10 +420,20 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                               </li>
                             );
                           })}
+                          {missingSambaNovaClaims.map(([claimKey, label]) => (
+                            <li key={claimKey} className="flex flex-col gap-0.5">
+                              <div className="font-medium">{label} · not evaluated</div>
+                              <div className="text-[var(--fg-dim)]">
+                                No observation is available; this claim is not treated as confirmed.
+                              </div>
+                            </li>
+                          ))}
                         </ul>
                         <p className="text-[11.5px] leading-relaxed">
                           {p.id === "google"
                             ? "Published Free tier pricing, a public lifecycle notice, and an exact-ID API catalog listing are separate observations. None establishes this project's eligibility, billing state, quota, or successful inference."
+                            : p.id === "sambanova"
+                              ? "The catalog observation is account-scoped, but no account details are shown. Published limits apply to the documented Free Tier and are not this account's quota. Account tier, linked-payment status, per-token pricing, and successful inference are not established by these observations."
                             : "Catalog and plan/pricing observations do not establish inference success, uptime, account-specific eligibility, payment requirements, or billing state. Published limits may not match account-specific limits."}
                         </p>
                       </div>

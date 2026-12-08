@@ -3,9 +3,12 @@ import {
   normalizeSambaNovaModel,
   parseSambaNovaCatalog,
   parseSambaNovaFreeTierMarkdown,
+  parseSambaNovaModelsMarkdown,
   SAMBANOVA_CATALOG_SNAPSHOT,
+  SAMBANOVA_CLAIM_TTL_MS,
   SAMBANOVA_FREE_TIER,
   SAMBANOVA_MODELS_API_URL,
+  SAMBANOVA_MODELS_DOC_URL,
   SAMBANOVA_PROVIDER_ID,
   SAMBANOVA_RATE_LIMITS_URL,
   SambaNovaCollector,
@@ -31,6 +34,20 @@ const FREE_TIER_MARKDOWN = `
 > | **Google** | \`gemma-4-31B-it\` | 20 | 20 | 200000 |
 ***
 ## Rate limit response headers
+`;
+
+const MODELS_MARKDOWN = `
+# SambaCloud models overview and specifications
+
+SambaCloud currently supports the following models for all developer accounts.
+All SambaCloud models are **Preview** models: they are intended for evaluation
+purposes and developer experimentation only, and should not be used in production
+environments. These models have limited capacity and may be removed at short notice.
+
+| **Developer** | **Model ID** | **Context length** | **Supported modalities** |
+| :- | :- | :- | :- |
+| **OpenAI** | \`gpt-oss-120b\` | 128k tokens | Text |
+| **Google** | \`gemma-4-31B-it\` | 128k tokens | Text, Image |
 `;
 
 const LIVE_MODELS: SambaNovaModel[] = [
@@ -62,6 +79,7 @@ function response(jsonBody: unknown, textBody = "") {
 function liveFetch(
   models: SambaNovaModel[] = LIVE_MODELS,
   markdown = FREE_TIER_MARKDOWN,
+  modelsMarkdown = MODELS_MARKDOWN,
 ): FetchLike {
   return async (url, init) => {
     if (url === SAMBANOVA_MODELS_API_URL) {
@@ -77,6 +95,7 @@ function liveFetch(
       });
     }
     if (url === SAMBANOVA_RATE_LIMITS_URL) return response(null, markdown);
+    if (url === SAMBANOVA_MODELS_DOC_URL) return response(null, modelsMarkdown);
     throw new Error(`Unexpected test URL: ${url}`);
   };
 }
@@ -110,6 +129,28 @@ describe("SambaNova catalog and Free Tier source parsing", () => {
     ).toBe("failed");
   });
 
+  it("parses exact model IDs and treats the Preview and capacity claims independently", () => {
+    expect(parseSambaNovaModelsMarkdown(MODELS_MARKDOWN)).toMatchObject({
+      status: "parsed",
+      modelIds: ["gpt-oss-120b", "gemma-4-31B-it"],
+      previewRestriction: "confirmed",
+      capacityRestriction: "confirmed",
+    });
+    expect(
+      parseSambaNovaModelsMarkdown(
+        MODELS_MARKDOWN.replace(
+          "These models have limited capacity and may be removed at short notice.",
+          "",
+        ),
+      ),
+    ).toMatchObject({
+      status: "parsed",
+      previewRestriction: "confirmed",
+      capacityRestriction: "unknown",
+    });
+    expect(parseSambaNovaModelsMarkdown("# truncated model page").status).toBe("failed");
+  });
+
   it("validates catalog shape, nonempty IDs, positive optional limits, and duplicates", () => {
     expect(parseSambaNovaCatalog({ data: [{ id: "gpt-oss-120b", context_length: 128000 }] })).toEqual([
       { id: "gpt-oss-120b", owned_by: undefined, context_length: 128000, max_completion_tokens: undefined },
@@ -131,14 +172,14 @@ describe("SambaNova catalog and Free Tier source parsing", () => {
         accessType: "direct_api",
         inputPricePerMillion: null,
         outputPricePerMillion: null,
-        freeQuotaValue: 200000,
-        freeQuotaUnit: "tokens",
-        freeQuotaPeriod: "day",
-        rateLimitRpm: 20,
+        freeQuotaValue: null,
+        freeQuotaUnit: null,
+        freeQuotaPeriod: null,
+        rateLimitRpm: null,
         rateLimitTpm: null,
-        dailyLimit: 20,
+        dailyLimit: null,
         requiresPaymentMethod: false,
-        paymentRequirementKnown: true,
+        paymentRequirementKnown: false,
         collectionMode: "frozen",
       });
     }
@@ -194,7 +235,8 @@ describe("SambaNova collector persistence and failure safety", () => {
     expect(first.modelsDiscovered).toBe(3);
     expect(first.freeModels).toBe(2);
     expect(first.freeRoutesAdded).toBe(2);
-    expect(first.warnings.join(" ")).toContain("assumed to belong");
+    expect(first.warnings.join(" ")).toContain("does not establish account tier");
+    expect(first.warnings.join(" ")).not.toContain("assumed to belong");
 
     const db = getDb();
     expect(
@@ -214,19 +256,61 @@ describe("SambaNova collector persistence and failure safety", () => {
     );
     expect(availability).toMatchObject({
       access_type: "direct_api",
-      free_quota_value: 200000,
-      free_quota_unit: "tokens",
-      free_quota_period: "day",
-      rate_limit_rpm: 20,
+      free_quota_value: null,
+      free_quota_unit: null,
+      free_quota_period: null,
+      rate_limit_rpm: null,
       rate_limit_tpm: null,
-      daily_limit: 20,
+      daily_limit: null,
       input_price_per_million: null,
       output_price_per_million: null,
       requires_payment_method: 0,
-      payment_requirement_known: 1,
+      payment_requirement_known: 0,
       data_origin: "live_collector",
       collection_mode: "live",
     });
+    const evidenceRows = db.prepare(
+      "SELECT claim_key, value_json, freshness_ttl_ms FROM availability_claim_evidence WHERE availability_id = ? ORDER BY claim_key",
+    ).all("gpt-oss-120b__sambanova") as {
+      claim_key: string;
+      value_json: string;
+      freshness_ttl_ms: number;
+    }[];
+    expect(evidenceRows.map((entry) => entry.claim_key)).toEqual([
+      "account_eligibility",
+      "capacity_restriction",
+      "catalog_listing",
+      "free_plan_inclusion",
+      "preview_restriction",
+      "pricing",
+    ]);
+    expect(evidenceRows.every((entry) => entry.freshness_ttl_ms === SAMBANOVA_CLAIM_TTL_MS)).toBe(true);
+    const claimValues = Object.fromEntries(
+      evidenceRows.map((entry) => [entry.claim_key, JSON.parse(entry.value_json)]),
+    );
+    expect(claimValues.catalog_listing).toEqual({
+      exactModelId: "gpt-oss-120b",
+      listed: true,
+      scope: "configured_api_key_catalog",
+    });
+    expect(claimValues.free_plan_inclusion.rateLimits).toEqual({
+      rpm: 20,
+      rpd: 20,
+      tpd: 200000,
+      tpdUnit: "tokens/day",
+    });
+    expect(claimValues.account_eligibility).toMatchObject({
+      status: "unknown",
+      evaluation: "checked",
+      accountTier: "unknown",
+      paymentMethod: "unknown",
+    });
+    expect(claimValues.pricing).toMatchObject({
+      classification: "unknown",
+      perTokenPricing: "unknown",
+      evaluation: "checked",
+    });
+    expect(JSON.stringify(claimValues)).not.toContain("local-test-key");
     expect(
       row(db.prepare("SELECT * FROM models WHERE id = ?").get("gemma-4-31B-it")).vision_support,
     ).toBe(1);
@@ -328,7 +412,7 @@ describe("SambaNova collector persistence and failure safety", () => {
     ).toMatchObject({ is_active: 0, status: "unavailable" });
   });
 
-  it("updates quotas and records a change when the official Free Tier table changes", async () => {
+  it("updates published limits in claim evidence, not in account-specific quota fields", async () => {
     await runSambaNovaCollector({
       apiKey: "local-test-key",
       fetchImpl: liveFetch(),
@@ -346,22 +430,32 @@ describe("SambaNova collector persistence and failure safety", () => {
     });
 
     expect(report.status).toBe("success");
-    expect(report.changedFreeRoutes.map((route) => route.id)).toContain("gpt-oss-120b__sambanova");
     expect(
       row(getDb().prepare("SELECT * FROM availability WHERE id = ?").get("gpt-oss-120b__sambanova")),
     ).toMatchObject({
-      free_quota_value: 210000,
-      rate_limit_rpm: 25,
-      daily_limit: 30,
+      free_quota_value: null,
+      rate_limit_rpm: null,
+      daily_limit: null,
       rate_limit_tpm: null,
     });
-    expect(
-      row(
-        getDb()
-          .prepare("SELECT * FROM change_history WHERE entity_id = ? AND field_changed = 'rate_limit_change' ORDER BY detected_at DESC LIMIT 1")
-          .get("gpt-oss-120b__sambanova"),
-      ).notes,
-    ).toContain("rate_limit");
+    const current = row(
+      getDb().prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'free_plan_inclusion'",
+      ).get("gpt-oss-120b__sambanova"),
+    );
+    expect(JSON.parse(String(current.value_json)).rateLimits).toEqual({
+      rpm: 25,
+      rpd: 30,
+      tpd: 210000,
+      tpdUnit: "tokens/day",
+    });
+    const history = row(
+      getDb().prepare(
+        "SELECT previous_value_json, new_value_json FROM availability_claim_evidence_history WHERE availability_id = ? AND claim_key = 'free_plan_inclusion' ORDER BY observed_at DESC LIMIT 1",
+      ).get("gpt-oss-120b__sambanova"),
+    );
+    expect(JSON.parse(String(history.previous_value_json)).rateLimits.rpm).toBe(20);
+    expect(JSON.parse(String(history.new_value_json)).rateLimits.rpm).toBe(25);
   });
 
   it("reactivates a route when it returns to the authenticated catalog", async () => {

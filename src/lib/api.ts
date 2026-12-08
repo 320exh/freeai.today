@@ -45,7 +45,10 @@ export function serializeModelView(m: ModelView) {
       freeQuotaPeriod: r.availability.freeQuotaPeriod,
       dailyLimit: r.availability.dailyLimit,
       rateLimitRpm: r.availability.rateLimitRpm,
-      requiresPaymentMethod: r.availability.requiresPaymentMethod,
+      requiresPaymentMethod:
+        r.provider.id === "sambanova" && !r.availability.paymentRequirementKnown
+          ? null
+          : r.availability.requiresPaymentMethod,
       paymentRequirement: r.availability.paymentRequirementKnown
         ? (r.availability.requiresPaymentMethod ? "required" : "not_required")
         : "unknown",

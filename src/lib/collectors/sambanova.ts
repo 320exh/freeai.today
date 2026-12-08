@@ -1,4 +1,10 @@
-import type { AccessType, AvailabilityStatus, CollectionMode, VerificationConfidence } from "../types";
+import type {
+  AccessType,
+  AvailabilityStatus,
+  ClaimEvidenceObservation,
+  CollectionMode,
+  VerificationConfidence,
+} from "../types";
 import type { Collector, NormalizedAvailability, RawModelListing, RawPricing } from "./types";
 import {
   CollectorHttpError,
@@ -14,12 +20,12 @@ import {
 // ---------------------------------------------------------------------------
 // SambaNova Cloud — direct-provider Free Tier.
 //
-// Free status and quotas come only from SambaNova's official Free Tier table.
-// Current availability/metadata comes from the authenticated GET /v1/models
-// catalog. A model is emitted as free only when it appears in both sources.
-// The configured API key must belong to a no-payment-method Free Tier account:
-// SambaNova's catalog is account/environment scoped and does not report the
-// account's billing tier.
+// Published Free Tier inclusion/limits come from SambaNova's official table.
+// The authenticated GET /v1/models catalog is account-scoped and reports model
+// listing only; it does not establish the account tier or linked-payment status.
+// A route is emitted when a model appears in both sources, but no account
+// eligibility, per-token price, account-specific quota, or inference success is
+// inferred from that intersection.
 //
 // SambaNova labels all SambaCloud models Preview/evaluation-only, not for
 // production, and subject to removal at short notice.
@@ -39,7 +45,8 @@ export const SAMBANOVA_SOURCE_MODELS_ID = "src-sambanova-models";
 export const SAMBANOVA_SOURCE_API_ID = "src-sambanova-models-api";
 export const SAMBANOVA_SOURCE_RATELIMITS_ID = "src-sambanova-rate-limits";
 
-export const SAMBANOVA_SNAPSHOT_DATE = "2026-12-03";
+export const SAMBANOVA_CLAIM_TTL_MS = 6 * 60 * 60 * 1000;
+export const SAMBANOVA_SNAPSHOT_DATE = "2026-12-08";
 
 export interface SambaNovaFreeTierEntry {
   id: string;
@@ -87,6 +94,14 @@ export interface SambaNovaCatalogResponse {
 export interface SambaNovaFreeTierParseResult {
   status: "parsed" | "empty" | "partial" | "failed";
   entries: SambaNovaFreeTierEntry[];
+  error?: string;
+}
+
+export interface SambaNovaModelsDocumentResult {
+  status: "parsed" | "failed";
+  modelIds: string[];
+  previewRestriction: "confirmed" | "unknown";
+  capacityRestriction: "confirmed" | "unknown";
   error?: string;
 }
 
@@ -223,6 +238,211 @@ export function parseSambaNovaFreeTierMarkdown(markdown: string): SambaNovaFreeT
   return { status: "parsed", entries };
 }
 
+/** Parse the official model table and the two independently worded restrictions. */
+export function parseSambaNovaModelsMarkdown(markdown: string): SambaNovaModelsDocumentResult {
+  if (!markdown.trim()) {
+    return {
+      status: "failed",
+      modelIds: [],
+      previewRestriction: "unknown",
+      capacityRestriction: "unknown",
+      error: "Empty SambaCloud models document",
+    };
+  }
+
+  const lines = markdown.split(/\r?\n/);
+  const tableLines = lines.map(markdownCells);
+  const headerIndex = tableLines.findIndex((cells) =>
+    cells.some((cell) => cell.toLowerCase() === "model id"),
+  );
+  if (headerIndex < 0) {
+    return {
+      status: "failed",
+      modelIds: [],
+      previewRestriction: "unknown",
+      capacityRestriction: "unknown",
+      error: "SambaCloud model table header not found",
+    };
+  }
+
+  const modelIndex = tableLines[headerIndex].findIndex(
+    (cell) => cell.toLowerCase() === "model id",
+  );
+  const modelIds: string[] = [];
+  for (const cells of tableLines.slice(headerIndex + 1)) {
+    if (cells.length === 0) break;
+    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
+    const id = cells[modelIndex]?.trim();
+    if (!id) {
+      return {
+        status: "failed",
+        modelIds: [],
+        previewRestriction: "unknown",
+        capacityRestriction: "unknown",
+        error: "SambaCloud model table contains a row without a model ID",
+      };
+    }
+    if (modelIds.includes(id)) {
+      return {
+        status: "failed",
+        modelIds: [],
+        previewRestriction: "unknown",
+        capacityRestriction: "unknown",
+        error: `SambaCloud model table repeats model ${id}`,
+      };
+    }
+    modelIds.push(id);
+  }
+  if (modelIds.length === 0) {
+    return {
+      status: "failed",
+      modelIds: [],
+      previewRestriction: "unknown",
+      capacityRestriction: "unknown",
+      error: "SambaCloud model table contains no model rows",
+    };
+  }
+
+  const normalized = markdown.replace(/\s+/g, " ").replace(/\*/g, "");
+  const previewRestriction =
+    /All SambaCloud models are Preview models: they are intended for evaluation purposes and developer experimentation only, and should not be used in production environments/i.test(
+      normalized,
+    )
+      ? "confirmed"
+      : "unknown";
+  const capacityRestriction =
+    /These models have limited capacity and may be removed at short notice/i.test(normalized)
+      ? "confirmed"
+      : "unknown";
+
+  return {
+    status: "parsed",
+    modelIds,
+    previewRestriction,
+    capacityRestriction,
+  };
+}
+
+export function getSambaNovaClaimEvidence(
+  modelId: string,
+  catalog: SambaNovaModel[],
+  freeTierEntries: SambaNovaFreeTierEntry[],
+  modelsDocument: SambaNovaModelsDocumentResult,
+): ClaimEvidenceObservation[] {
+  const catalogModel = catalog.find((model) => model.id === modelId);
+  const freeTierEntry = freeTierEntries.find((entry) => entry.id === modelId);
+  const docsListExactId = modelsDocument.modelIds.includes(modelId);
+  const previewConfirmed =
+    docsListExactId && modelsDocument.previewRestriction === "confirmed";
+  const capacityConfirmed =
+    docsListExactId && modelsDocument.capacityRestriction === "confirmed";
+
+  return [
+    {
+      claimKey: "catalog_listing",
+      value: {
+        exactModelId: modelId,
+        listed: catalogModel !== undefined,
+        scope: "configured_api_key_catalog",
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_API_ID,
+      sourceUrl: SAMBANOVA_MODELS_API_URL,
+      sourceTitle: "SambaNova — authenticated account catalog (account-scoped)",
+      confidence: "verified",
+    },
+    {
+      claimKey: "free_plan_inclusion",
+      value: {
+        exactModelId: modelId,
+        included: freeTierEntry !== undefined,
+        scope: "published_free_tier",
+        rateLimits: freeTierEntry
+          ? {
+              rpm: freeTierEntry.rpm,
+              rpd: freeTierEntry.rpd,
+              tpd: freeTierEntry.tpd,
+              tpdUnit: "tokens/day",
+            }
+          : null,
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_RATELIMITS_ID,
+      sourceUrl: SAMBANOVA_RATE_LIMITS_URL,
+      sourceTitle: "SambaNova — published Free Tier rate limits",
+      confidence: "verified",
+    },
+    {
+      claimKey: "preview_restriction",
+      value: {
+        exactModelId: modelId,
+        status: previewConfirmed ? "confirmed" : "unknown",
+        preview: previewConfirmed ? true : null,
+        evaluationOnly: previewConfirmed ? true : null,
+        productionUseAllowed: previewConfirmed ? false : null,
+        reason: previewConfirmed
+          ? "The official model page labels this exact listed model Preview, for evaluation/developer experimentation only, and not for production."
+          : "The checked model page did not establish the Preview restriction for this exact model ID.",
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_MODELS_ID,
+      sourceUrl: SAMBANOVA_MODELS_DOC_URL,
+      sourceTitle: "SambaNova — SambaCloud models",
+      confidence: previewConfirmed ? "verified" : "unverified",
+    },
+    {
+      claimKey: "capacity_restriction",
+      value: {
+        exactModelId: modelId,
+        status: capacityConfirmed ? "confirmed" : "unknown",
+        limitedCapacity: capacityConfirmed ? true : null,
+        mayBeRemovedAtShortNotice: capacityConfirmed ? true : null,
+        reason: capacityConfirmed
+          ? "The official model page says SambaCloud Preview models have limited capacity and may be removed at short notice."
+          : "The checked model page did not establish the capacity/removal notice for this exact model ID.",
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_MODELS_ID,
+      sourceUrl: SAMBANOVA_MODELS_DOC_URL,
+      sourceTitle: "SambaNova — SambaCloud models",
+      confidence: capacityConfirmed ? "verified" : "unverified",
+    },
+    {
+      claimKey: "account_eligibility",
+      value: {
+        exactModelId: modelId,
+        status: "unknown",
+        evaluation: "checked",
+        accountTier: "unknown",
+        paymentMethod: "unknown",
+        reason:
+          "The authenticated model catalog does not expose account tier or linked-payment status; neither was inferred from the published Free Tier table.",
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_API_ID,
+      sourceUrl: SAMBANOVA_MODELS_API_URL,
+      sourceTitle: "SambaNova — authenticated account catalog (account-scoped)",
+      confidence: "verified",
+    },
+    {
+      claimKey: "pricing",
+      value: {
+        exactModelId: modelId,
+        classification: "unknown",
+        perTokenPricing: "unknown",
+        evaluation: "checked",
+        reason:
+          "The checked Free Tier rate-limits source publishes usage limits, not per-token prices.",
+      },
+      freshnessTtlMs: SAMBANOVA_CLAIM_TTL_MS,
+      sourceId: SAMBANOVA_SOURCE_RATELIMITS_ID,
+      sourceUrl: SAMBANOVA_RATE_LIMITS_URL,
+      sourceTitle: "SambaNova — Free Tier rate limits (not a pricing schedule)",
+      confidence: "verified",
+    },
+  ];
+}
+
 function authenticatedFetch(fetchImpl: FetchLike, apiKey: string): FetchLike {
   return (url, init) => {
     const request = isRecord(init) ? init : {};
@@ -267,7 +487,9 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export async function fetchSambaNovaFreeTierMarkdown(
+async function fetchSambaNovaMarkdown(
+  url: string,
+  label: string,
   opts: SambaNovaFetchOptions = {},
 ): Promise<string> {
   const doFetch = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
@@ -281,7 +503,7 @@ export async function fetchSambaNovaFreeTierMarkdown(
     const abortFromCaller = () => controller.abort();
     opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
     try {
-      const response = await doFetch(SAMBANOVA_RATE_LIMITS_URL, {
+      const response = await doFetch(url, {
         method: "GET",
         headers: {
           Accept: "text/markdown, text/plain",
@@ -296,13 +518,13 @@ export async function fetchSambaNovaFreeTierMarkdown(
           await wait(Number.isFinite(waitMs) ? Math.max(0, waitMs) : baseRetryMs, opts.signal);
           continue;
         }
-        throw new CollectorHttpError(`Rate-limits document HTTP ${response.status}`, response.status);
+        throw new CollectorHttpError(`${label} document HTTP ${response.status}`, response.status);
       }
       if (!response.ok) {
-        throw new CollectorHttpError(`Rate-limits document HTTP ${response.status}`, response.status);
+        throw new CollectorHttpError(`${label} document HTTP ${response.status}`, response.status);
       }
       const markdown = await response.text();
-      if (!markdown.trim()) throw new CollectorHttpError("Rate-limits document returned an empty body");
+      if (!markdown.trim()) throw new CollectorHttpError(`${label} document returned an empty body`);
       return markdown;
     } catch (error) {
       if (attempt >= maxRetries || (error instanceof CollectorHttpError && error.status != null && error.status < 500 && error.status !== 429)) {
@@ -315,7 +537,19 @@ export async function fetchSambaNovaFreeTierMarkdown(
       opts.signal?.removeEventListener("abort", abortFromCaller);
     }
   }
-  throw new CollectorHttpError("Unable to fetch SambaNova rate-limits document");
+  throw new CollectorHttpError(`Unable to fetch SambaNova ${label} document`);
+}
+
+export function fetchSambaNovaFreeTierMarkdown(
+  opts: SambaNovaFetchOptions = {},
+): Promise<string> {
+  return fetchSambaNovaMarkdown(SAMBANOVA_RATE_LIMITS_URL, "rate-limits", opts);
+}
+
+export function fetchSambaNovaModelsMarkdown(
+  opts: SambaNovaFetchOptions = {},
+): Promise<string> {
+  return fetchSambaNovaMarkdown(SAMBANOVA_MODELS_DOC_URL, "models", opts);
 }
 
 const MODEL_DETAILS: Record<string, {
@@ -367,13 +601,10 @@ export function normalizeSambaNovaModel(
         pricingClass: "free_tier",
         accessType: "direct_api",
         reason:
-          `SambaNova's official Free Tier table lists ${id} at ${freeEntry.rpm} RPM, ` +
-          `${freeEntry.rpd} requests/day, and ${freeEntry.tpd.toLocaleString()} tokens/day. ` +
-          "SambaNova says the Free Tier applies when no payment method is linked. " +
-          "The configured API key must belong to an account in that tier. Signup and an API key are required. " +
-          "SambaCloud models are Preview/evaluation-only, " +
-          "not for production, and may be removed at short notice. Per-token pricing is not " +
-          "asserted from the rate-limits source.",
+          `SambaNova's published Free Tier table lists ${id}; its limits are published plan limits, not an account-specific quota. ` +
+          "Configured-account Free Tier eligibility and linked payment method are unverified. " +
+          "Per-token pricing and successful inference are not established by the limits table. " +
+          "See the separate catalog, Free Tier, Preview, and capacity observations.",
       }
     : {
         isFree: false,
@@ -419,16 +650,18 @@ export function normalizeSambaNovaModel(
       free,
       inputPricePerMillion: null,
       outputPricePerMillion: null,
-      freeQuotaValue: freeEntry.tpd,
-      freeQuotaUnit: "tokens",
-      freeQuotaPeriod: "day",
-      rateLimitRpm: freeEntry.rpm,
+      // The published tier limits are kept in claim evidence so the UI/API
+      // cannot present them as this configured account's actual quota.
+      freeQuotaValue: null,
+      freeQuotaUnit: null,
+      freeQuotaPeriod: null,
+      rateLimitRpm: null,
       rateLimitTpm: null,
-      dailyLimit: freeEntry.rpd,
+      dailyLimit: null,
       monthlyLimit: null,
       requiresApiKey: true,
       requiresPaymentMethod: false,
-      paymentRequirementKnown: true,
+      paymentRequirementKnown: false,
       requiresSignup: true,
       expiresAt: null,
       sourceUrl: SAMBANOVA_RATE_LIMITS_URL,
@@ -449,15 +682,17 @@ export class SambaNovaCollector implements Collector {
   private live = false;
   private catalog: SambaNovaModel[] = [];
   private freeTier: SambaNovaFreeTierEntry[] = Object.values(SAMBANOVA_FREE_TIER);
+  private modelsDocument: SambaNovaModelsDocumentResult | null = null;
 
   isLive(): boolean {
     return this.live;
   }
 
   async prepareLive(apiKey: string, opts: SambaNovaFetchOptions = {}): Promise<void> {
-    const [catalog, markdown] = await Promise.all([
+    const [catalog, markdown, modelsMarkdown] = await Promise.all([
       fetchSambaNovaCatalog(apiKey, opts),
       fetchSambaNovaFreeTierMarkdown(opts),
+      fetchSambaNovaModelsMarkdown(opts),
     ]);
     const parsed = parseSambaNovaFreeTierMarkdown(markdown);
     if (parsed.status !== "parsed") {
@@ -465,16 +700,27 @@ export class SambaNovaCollector implements Collector {
         `Free Tier document parse ${parsed.status}${parsed.error ? `: ${parsed.error}` : ""}`,
       );
     }
+    const modelsDocument = parseSambaNovaModelsMarkdown(modelsMarkdown);
+    if (modelsDocument.status !== "parsed") {
+      throw new CollectorHttpError(
+        `SambaCloud models document parse failed${modelsDocument.error ? `: ${modelsDocument.error}` : ""}`,
+      );
+    }
 
     const catalogIds = new Set(catalog.map((model) => model.id));
-    if (!parsed.entries.some((entry) => catalogIds.has(entry.id))) {
+    if (
+      !parsed.entries.some(
+        (entry) => catalogIds.has(entry.id) && modelsDocument.modelIds.includes(entry.id),
+      )
+    ) {
       throw new CollectorHttpError(
-        "SambaNova Free Tier table and authenticated catalog have no models in common; refusing to mutate existing routes",
+        "SambaNova Free Tier table, official models page, and authenticated catalog have no exact model IDs in common; refusing to mutate existing routes",
       );
     }
 
     this.catalog = catalog;
     this.freeTier = parsed.entries;
+    this.modelsDocument = modelsDocument;
     this.live = true;
   }
 
@@ -482,10 +728,19 @@ export class SambaNovaCollector implements Collector {
     this.live = false;
     this.catalog = [];
     this.freeTier = Object.values(SAMBANOVA_FREE_TIER);
+    this.modelsDocument = null;
   }
 
   getCatalogModels(): SambaNovaModel[] {
     return this.live ? this.catalog : SAMBANOVA_CATALOG_SNAPSHOT;
+  }
+
+  getModelsDocument(): SambaNovaModelsDocumentResult | null {
+    return this.modelsDocument;
+  }
+
+  getFreeTierEntries(): SambaNovaFreeTierEntry[] {
+    return this.freeTier;
   }
 
   normalizeRecord(raw: SambaNovaModel): NormalizedModel<SambaNovaModel> {
@@ -512,10 +767,9 @@ export class SambaNovaCollector implements Collector {
       freeAccess: true,
       accessType: "direct_api",
       status: "available",
-      freeQuotaValue: entry.tpd,
-      freeQuotaUnit: "tokens",
-      freeQuotaPeriod: "day",
-      requiresPaymentMethod: false,
+      freeQuotaValue: null,
+      freeQuotaUnit: null,
+      freeQuotaPeriod: null,
       requiresApiKey: true,
       requiresSignup: true,
       sourceUrl: SAMBANOVA_RATE_LIMITS_URL,
@@ -536,14 +790,14 @@ export class SambaNovaCollector implements Collector {
       status: raw.status ?? "available",
       confidence: "likely",
       requiresPaymentMethod: raw.requiresPaymentMethod ?? false,
-      paymentRequirementKnown: true,
+      paymentRequirementKnown: false,
       requiresApiKey: raw.requiresApiKey ?? true,
       requiresSignup: raw.requiresSignup ?? true,
       pricePerMillionIn: null,
       pricePerMillionOut: null,
-      freeQuotaValue: entry?.tpd ?? null,
-      freeQuotaUnit: entry ? "tokens" : null,
-      freeQuotaPeriod: entry ? "day" : null,
+      freeQuotaValue: null,
+      freeQuotaUnit: null,
+      freeQuotaPeriod: null,
       expiresAt: raw.expiresAt ?? null,
       sourceUrl: raw.sourceUrl ?? SAMBANOVA_RATE_LIMITS_URL,
       sourceTitle: raw.sourceTitle ?? "SambaNova Cloud Free Tier",
