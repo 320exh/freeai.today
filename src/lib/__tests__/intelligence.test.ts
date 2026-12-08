@@ -415,6 +415,18 @@ describe("explainRoute()", () => {
     }
   });
 
+  it("preserves shared aggregator pricing and published-quota wording", () => {
+    const routes = buildFreeAccessRoutes();
+    const route = routes.find((candidate) => candidate.providerId === "openrouter");
+
+    expect(route).toBeDefined();
+    expect(route!.explanation).toContain("zero-cost inference pricing");
+    expect(route!.explanation).toContain(
+      "Project-specific free quota is unknown; published rate limits are shown separately and do not establish a usage allowance.",
+    );
+    expect(route!.explanation).not.toContain("SambaNova's published Free Tier");
+  });
+
   it("handles free_local access type correctly", () => {
     const g = loadGraph();
     const routes = buildFreeAccessRoutes();

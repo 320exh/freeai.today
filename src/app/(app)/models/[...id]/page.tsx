@@ -6,7 +6,7 @@ import { getModelView, getAllProviders, getVerificationHistory, getCrossProvider
 import { isIndexableModelView } from "@/lib/seo";
 import { buildDetailSocialMetadata } from "@/lib/social";
 import { buildBreadcrumbList } from "@/lib/structured-data";
-import { buildFreeAccessRoutes } from "@/lib/intelligence";
+import { buildFreeAccessRoutes, explainSambaNovaEvidence } from "@/lib/intelligence";
 import { AccessBadge, BackLink, Caps, ConfidenceBadge, EmptyState, ExternalLink, FreshnessBadge, KV, OpenBadge, SectionHead, Signal, StatusIcon, StatusPill, CategoryBadge } from "@/components/ui";
 import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
@@ -438,14 +438,18 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                         </p>
                       </div>
                     )}
-                    {a.isActive && a.dataOrigin === "live_collector" && !a.freeQuotaValue && !a.dailyLimit && !a.monthlyLimit && !a.rateLimitRpm && !a.rateLimitTpm && (
+                    {p.id !== "sambanova" && a.isActive && a.dataOrigin === "live_collector" && !a.freeQuotaValue && !a.dailyLimit && !a.monthlyLimit && !a.rateLimitRpm && !a.rateLimitTpm && (
                       <div className="notice text-[12.5px]" data-tone="warn">
                         Free inference pricing; usage limits (rate / request / token caps) are <strong>not specified by the source</strong>. This is not unlimited access.
                       </div>
                     )}
                     <p className="text-[12.5px] text-[var(--fg-dim)] leading-relaxed">
                       <span className="eyebrow !text-[10px] mr-1.5">Why free</span>
-                      {enriched ? enriched.explanation : ACCESS_WHY[a.accessType]}
+                      {p.id === "sambanova"
+                        ? enriched?.explanation ?? explainSambaNovaEvidence(a.modelId, claimEvidence)
+                        : enriched
+                          ? enriched.explanation
+                          : ACCESS_WHY[a.accessType]}
                     </p>
                     {enriched && enriched.qualityScore.unknownFlags.length > 0 && (
                       <div className="text-[11.5px] tone-text" data-tone="alert">Uncertainty: {enriched.qualityScore.unknownFlags.join(", ")}</div>
@@ -610,7 +614,15 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       </td>
                       <td><AccessBadge type={r.accessType} short /></td>
                       <td className="num text-[12.5px] whitespace-nowrap">
-                        {freeRoutePriceLabel(r.accessType, r.inputPricePerMillion, r.outputPricePerMillion)}
+                        {r.providerId === "sambanova" &&
+                        r.inputPricePerMillion == null &&
+                        r.outputPricePerMillion == null
+                          ? "Unknown"
+                          : freeRoutePriceLabel(
+                              r.accessType,
+                              r.inputPricePerMillion,
+                              r.outputPricePerMillion,
+                            )}
                       </td>
                       <td className="num text-[12.5px] min-w-[150px]">{e?.freeQuotaText ?? "—"}</td>
                       <td className="num text-[12.5px] whitespace-nowrap">
@@ -721,9 +733,9 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
         </section>
         <section className="flex flex-col gap-3">
           <SectionHead
-            title="Free access history"
+            title="Historical free-access audit"
             count={m.changes.length}
-            desc="How this model's free availability has evolved — newly free, quota changes, removals, and restorations."
+            desc="Dated prior changes and notes are preserved for audit purposes; they are historical records, not current evidence of plan limits or configured-account access."
           />
           {m.changes.length === 0 ? (
             <EmptyState>No recorded changes for this model.</EmptyState>
@@ -733,7 +745,9 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                 <li key={c.id} className="py-2.5 px-1">
                   <div className="flex items-center gap-2 text-[13px]">
                     <span className="mono text-[12px]">{c.fieldChanged}</span>
-                    <span className="num text-[var(--fg-mute)] ml-auto text-[11px]">{daysAgo(c.detectedAt)}</span>
+                    <span className="num text-[var(--fg-mute)] ml-auto text-[11px]">
+                      Historical · recorded {formatEvidenceDate(c.detectedAt)}
+                    </span>
                   </div>
                   {c.notes && <div className="text-[12.5px] text-[var(--fg-dim)] mt-0.5">{c.notes}</div>}
                 </li>

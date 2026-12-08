@@ -24,6 +24,7 @@ import type {
   PaymentRequirement,
   ChangeHistory,
   ProviderCategory,
+  AvailabilityClaimEvidence,
 } from "./types";
 import { ACCESS_WHY } from "./format";
 import {
@@ -205,7 +206,12 @@ export function buildFreeAccessRoutes(force = false): FreeAccessRoute[] {
           lastVerifiedAt: a.lastVerifiedAt,
         },
       };
-      route.explanation = explainRoute(route, m, sources);
+      route.explanation = explainRoute(
+        route,
+        m,
+        sources,
+        g.claimEvidenceByAvail.get(a.id) ?? [],
+      );
       out.push(route);
     }
   }
@@ -382,8 +388,88 @@ export function scoreRouteQuality(
 // Human-readable route explanation (req 10). Always states unknowns.
 // ---------------------------------------------------------------------------
 
-export function explainRoute(route: FreeAccessRoute, m: Model, sources: Source[]): string {
+export function explainSambaNovaEvidence(
+  modelId: string,
+  claimEvidence: AvailabilityClaimEvidence[],
+): string {
+  const inclusion = claimEvidence.find((observation) => observation.claimKey === "free_plan_inclusion");
+  const value =
+    inclusion?.value && typeof inclusion.value === "object"
+      ? (inclusion.value as Record<string, unknown>)
+      : null;
+
+  let planDescription: string;
+  if (!inclusion) {
+    planDescription =
+      "No published Free Tier observation is available; plan inclusion and limits have not been evaluated.";
+  } else if (inclusion.freshness !== "current") {
+    planDescription =
+      "The published Free Tier observation is expired; current plan inclusion and limits are not confirmed.";
+  } else if (value?.exactModelId !== modelId || typeof value.included !== "boolean") {
+    planDescription =
+      "The current published Free Tier observation does not establish inclusion for this exact model ID.";
+  } else if (!value.included) {
+    planDescription =
+      "The current checked published Free Tier table does not list this exact model ID; Free Tier inclusion is not established.";
+  } else {
+    const rawLimits =
+      value.rateLimits && typeof value.rateLimits === "object"
+        ? (value.rateLimits as Record<string, unknown>)
+        : {};
+    const limits: string[] = [];
+    if (typeof rawLimits.rpm === "number" && Number.isFinite(rawLimits.rpm)) {
+      limits.push(`${rawLimits.rpm} RPM`);
+    }
+    if (typeof rawLimits.rpd === "number" && Number.isFinite(rawLimits.rpd)) {
+      limits.push(`${rawLimits.rpd} RPD`);
+    }
+    if (typeof rawLimits.tpd === "number" && Number.isFinite(rawLimits.tpd)) {
+      const unit =
+        typeof rawLimits.tpdUnit === "string" ? rawLimits.tpdUnit : "TPD";
+      limits.push(`${rawLimits.tpd.toLocaleString("en-US")} ${unit}`);
+    }
+
+    const formattedLimits =
+      limits.length > 1
+        ? `${limits.slice(0, -1).join(", ")}, and ${limits.at(-1)}`
+        : limits[0];
+    planDescription = formattedLimits
+      ? `SambaNova's published Free Tier lists ${modelId} with limits of ${formattedLimits}. These are published plan limits, not a quota confirmed for this configured account.`
+      : `SambaNova's current published Free Tier observation lists ${modelId}, but contains no numeric limit values. This does not establish this configured account's quota.`;
+  }
+
+  return `${planDescription} This published information does not establish configured-account eligibility, payment status, or actual quota; per-token pricing and successful inference have not been confirmed.`;
+}
+
+export function explainRoute(
+  route: FreeAccessRoute,
+  m: Model,
+  sources: Source[],
+  claimEvidence: AvailabilityClaimEvidence[] = [],
+): string {
   const bits: string[] = [];
+
+  if (route.providerId === "sambanova") {
+    bits.push(explainSambaNovaEvidence(route.modelId, claimEvidence));
+    if (route.requiresApiKey && route.requiresSignup) {
+      bits.push("An API key and signup are required.");
+    } else if (route.requiresApiKey) {
+      bits.push("An API key is required.");
+    } else if (route.requiresSignup) {
+      bits.push("Signup is required.");
+    }
+    if (!route.geoRestrictionsKnown) bits.push("Geographic availability is unknown.");
+    if (route.dataOrigin === "seed") {
+      bits.push("This is demo/seed data, not a live-verified claim.");
+    } else if (route.dataOrigin === "live_collector") {
+      bits.push(`Imported by the ${route.providerName} live collector; last checked ${route.lastVerifiedAt ?? "unknown"}.`);
+    }
+    if (route.sourceCount === 0 && !route.provenance.sourceUrl) {
+      bits.push("No linked source — treat as unverified.");
+    }
+    return bits.join(" ");
+  }
+
   bits.push(ACCESS_WHY[route.accessType]);
 
   if (route.freeQuotaText === "Unknown" && route.accessType !== "free_local") {
