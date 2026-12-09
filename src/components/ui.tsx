@@ -124,17 +124,13 @@ interface StatusEvidenceContext {
 }
 
 function statusPresentation(status: AvailabilityStatus, context: StatusEvidenceContext = {}) {
-  const currentObservation = ["likely", "live_verified"].includes(context.freshness ?? "");
-  const liveCollectorData =
-    (context.dataOrigin === "live_collector" || context.dataOrigin === "production") &&
-    context.collectionMode === "live";
-
   if (
     status === "available" &&
     context.providerId === "groq" &&
-    liveCollectorData
+    (context.dataOrigin === "live_collector" || context.dataOrigin === "production") &&
+    context.collectionMode === "live"
   ) {
-    if (!currentObservation) {
+    if (!["likely", "live_verified"].includes(context.freshness ?? "")) {
       return {
         label: "Last listed",
         tone: "warn" as Tone,
@@ -145,25 +141,6 @@ function statusPresentation(status: AvailabilityStatus, context: StatusEvidenceC
       label: "Listed",
       tone: "info" as Tone,
       title: "This exact model ID is listed in Groq's active catalog and Free Plan table. Inference success, account-specific eligibility, and payment requirements were not checked.",
-    };
-  }
-  if (
-    status === "available" &&
-    context.providerId === "google" &&
-    context.dataOrigin === "live_collector" &&
-    context.collectionMode === "live"
-  ) {
-    if (!currentObservation) {
-      return {
-        label: "Last listed",
-        tone: "warn" as Tone,
-        title: "The exact-ID Google catalog, pricing, or lifecycle observations are missing, expired, or incomplete. Current free access and inference availability are unknown.",
-      };
-    }
-    return {
-      label: "Listed",
-      tone: "info" as Tone,
-      title: "Current published free-tier pricing and serving evidence were recorded for this exact ID. Project eligibility, billing, quota, and successful inference were not checked.",
     };
   }
   if (
@@ -183,24 +160,6 @@ function statusPresentation(status: AvailabilityStatus, context: StatusEvidenceC
       label: "Listed",
       tone: "info" as Tone,
       title: "Listed by OpenRouter's public catalog; inference success, uptime, and account-specific eligibility were not checked.",
-    };
-  }
-  if (
-    status === "available" &&
-    context.providerId === "sambanova" &&
-    liveCollectorData
-  ) {
-    if (!currentObservation) {
-      return {
-        label: "Last listed",
-        tone: "warn" as Tone,
-        title: "One or more exact-ID account-catalog, published Free Tier, Preview, capacity, eligibility, or pricing observations are missing or expired. Current listing is unknown.",
-      };
-    }
-    return {
-      label: "Listed",
-      tone: "info" as Tone,
-      title: "This exact model ID is listed in the configured-account catalog and published Free Tier table. Listing does not establish successful inference, account-tier eligibility, actual quota, or per-token pricing.",
     };
   }
   return {

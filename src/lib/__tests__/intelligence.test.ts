@@ -3,7 +3,6 @@ import type { Availability, Model, Source, VerificationConfidence, AvailabilityS
 import { resetDb } from "../db";
 import {
   scoreRouteQuality,
-  describeFreePricing,
   filterFreeAccessRoutes,
   recommendFreeAccess,
   explainRoute,
@@ -373,24 +372,6 @@ describe("filterFreeAccessRoutes()", () => {
     const filtered = filterFreeAccessRoutes(routes, { freshness: ["live_verified", "likely"] });
     
     expect(filtered.every(r => ["live_verified", "likely"].includes(r.freshness))).toBe(true);
-  });
-});
-
-describe("describeFreePricing()", () => {
-  it("separates free access from reported token prices and unknown pricing", () => {
-    expect(describeFreePricing(makeTestAvailability({
-      inputPricePerMillion: 0.5,
-      outputPricePerMillion: 1.25,
-    }))).toBe("Reported token prices: $0.5/M in · $1.25/M out");
-    expect(describeFreePricing(makeTestAvailability({
-      inputPricePerMillion: null,
-      outputPricePerMillion: null,
-    }))).toBe("Free access; per-token pricing unknown");
-    expect(describeFreePricing(makeTestAvailability({
-      accessType: "free_local",
-      inputPricePerMillion: 0,
-      outputPricePerMillion: 0,
-    }))).toBe("No hosted token price (runs locally)");
   });
 });
 

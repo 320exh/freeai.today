@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { JsonLd } from "@/components/JsonLd";
-import { getModelView, getAllProviders, getVerificationHistory, getCrossProviderRoutes, freeRoutePriceLabel, reportedTokenPriceLabel } from "@/lib/queries";
+import { getModelView, getAllProviders, getVerificationHistory, getCrossProviderRoutes, freeRoutePriceLabel } from "@/lib/queries";
 import { isIndexableModelView } from "@/lib/seo";
 import { buildDetailSocialMetadata } from "@/lib/social";
 import { buildBreadcrumbList } from "@/lib/structured-data";
@@ -167,10 +167,6 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           <ol className="sheet ruled overflow-hidden">
             {m.routes.map(({ availability: a, provider: p, freshness, sources, claimEvidence }) => {
               const enriched = routeMap.get(a.id);
-              const reportedPrices = reportedTokenPriceLabel(
-                a.inputPricePerMillion,
-                a.outputPricePerMillion,
-              );
               const sambaNovaClaimLabels = [
                 ["catalog_listing", "Account-scoped catalog listing"],
                 ["free_plan_inclusion", "Published Free Tier inclusion and limits"],
@@ -260,7 +256,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                     />
                     <Field label="Access" value={[a.requiresApiKey ? "API key" : "No key", a.requiresSignup ? "Signup" : "No signup"].join(" · ")} />
                     {a.apiFormat && <Field label="API format" value={a.apiFormat} />}
-                    {reportedPrices && <Field label="Reported token prices" value={reportedPrices} />}
+                    {a.inputPricePerMillion != null && <Field label="After free" value={`$${a.inputPricePerMillion}/M in`} />}
                     {a.expiresAt && <Field label="Free until" value={a.expiresAt} />}
                     {a.dataOrigin && <Field label="Data origin" value={a.dataOrigin === "seed" ? "Demo seed" : a.dataOrigin === "production" ? "Verified" : a.dataOrigin === "user_report" ? "User report" : "Live collector"} />}
                   </dl>

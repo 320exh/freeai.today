@@ -909,24 +909,12 @@ export function freeRoutePriceLabel(
   outputPricePerMillion: number | null,
 ): string {
   if (isRouteFree(accessType, inputPricePerMillion, outputPricePerMillion)) {
-    const reportedPrices = reportedTokenPriceLabel(inputPricePerMillion, outputPricePerMillion);
-    return reportedPrices ? `Reported: ${reportedPrices}` : "Free $0";
+    if (inputPricePerMillion != null || outputPricePerMillion != null) {
+      return `$${inputPricePerMillion ?? 0}/M in`;
+    }
+    return "Free $0";
   }
   return "Paid";
-}
-
-/** Formats source-reported token prices without implying they apply after a free quota. */
-export function reportedTokenPriceLabel(
-  inputPricePerMillion: number | null,
-  outputPricePerMillion: number | null,
-): string | null {
-  const prices = [
-    inputPricePerMillion == null ? null : { label: "in", value: inputPricePerMillion },
-    outputPricePerMillion == null ? null : { label: "out", value: outputPricePerMillion },
-  ].filter((price): price is { label: string; value: number } => price !== null);
-
-  if (prices.length === 0 || prices.every(({ value }) => value === 0)) return null;
-  return prices.map(({ label, value }) => `$${value}/M ${label}`).join(" · ");
 }
 
 // ---------------------------------------------------------------------------

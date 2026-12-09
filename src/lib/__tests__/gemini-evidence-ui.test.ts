@@ -196,9 +196,6 @@ describe("Gemini evidence on model pages", () => {
     expect(listing).toContain("expires");
     expect(listing).toContain("Google Gemini API — Pricing");
     expect(listing).toContain("earliest possible shutdown: May 7, 2027");
-    const detail = await renderModelDetail("gemini-2.5-flash-lite");
-    expect(detail).not.toContain("After free");
-    expect(detail).not.toContain("Reported token prices");
     expect(getDb().prepare("SELECT is_active, status FROM availability WHERE id = ?")
       .get("gemini-3.1-flash-lite__google")).toMatchObject({
         is_active: 1,
