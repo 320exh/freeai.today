@@ -261,6 +261,24 @@ describe("runOpenRouterCollector", () => {
     // paid model is NOT imported as a free route
     const paidAvail = db.prepare("SELECT COUNT(*) AS c FROM availability WHERE model_id = 'openrouter__openai/gpt-4o'").get();
     expect(countValue(paidAvail)).toBe(0);
+    const withheldEvidence = db.prepare(
+      `SELECT claim_key, value_json
+         FROM availability_claim_evidence
+        WHERE availability_id = 'openrouter__openai/gpt-4o__openrouter'
+        ORDER BY claim_key`,
+    ).all() as { claim_key: string; value_json: string }[];
+    expect(withheldEvidence.map(({ claim_key }) => claim_key)).toEqual(["catalog_listing", "pricing"]);
+    expect(JSON.parse(withheldEvidence[1].value_json)).toMatchObject({
+      exactModelId: "openai/gpt-4o",
+      classification: "paid",
+    });
+    const savedSummary = db.prepare(
+      "SELECT summary FROM collector_runs WHERE collector = 'openrouter' ORDER BY started_at DESC LIMIT 1",
+    ).get() as { summary: string };
+    expect(JSON.parse(savedSummary.summary).evidenceExpectations).toEqual({
+      exactModelIds: ["meta-llama/llama-3.1-8b:free", "openai/gpt-4o"],
+      claimKeys: ["catalog_listing", "pricing"],
+    });
     // source de-duplicated
     const src = db.prepare("SELECT COUNT(*) AS c FROM sources WHERE url = 'https://openrouter.ai/api/v1/models'").get();
     expect(countValue(src)).toBe(1);
@@ -582,6 +600,16 @@ describe("runOpenRouterCollector", () => {
       ).get(),
     );
     expect(JSON.parse(String(evidence.value_json))).toEqual({ exactModelId: "a/b", listed: false });
+    const pricing = requiredRow(
+      getDb().prepare(
+        "SELECT value_json FROM availability_claim_evidence WHERE availability_id = 'openrouter__a/b__openrouter' AND claim_key = 'pricing'",
+      ).get(),
+    );
+    expect(JSON.parse(String(pricing.value_json))).toMatchObject({
+      exactModelId: "a/b",
+      classification: "unknown",
+      reportedPrices: null,
+    });
   });
 
   it("changed context limit is recorded as a model change", async () => {

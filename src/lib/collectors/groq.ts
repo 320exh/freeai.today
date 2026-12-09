@@ -722,6 +722,10 @@ export class GroqCollector {
     return getGroqClaimEvidence(modelId, catalogModel, freePlanEntry);
   }
 
+  getFreePlanEntries(): GroqFreePlanEntry[] {
+    return this.freePlan;
+  }
+
   /** Models to process: live catalog (active only) when keyed, else frozen snapshot. */
   getCatalogModels(): GroqModel[] {
     if (this.live) {

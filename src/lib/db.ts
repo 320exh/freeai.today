@@ -279,7 +279,9 @@ const MIGRATIONS: { table: string; column: string; ddl: string }[] = [
   { table: "model_harness_compatibility", column: "data_origin", ddl: "ALTER TABLE model_harness_compatibility ADD COLUMN data_origin TEXT DEFAULT 'seed'" },
 ];
 
-type GlobalWithDb = typeof globalThis & { __freeaiDb?: DatabaseSync };
+type GlobalWithDb = typeof globalThis & {
+  __freeaiDb?: DatabaseSync;
+};
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all();
@@ -324,6 +326,17 @@ export function getDb(): DatabaseSync {
     g.__freeaiDb = createConnection();
   }
   return g.__freeaiDb;
+}
+
+/** Opens an existing database without schema creation, migrations, or write access. */
+export function getDbReadOnly(): DatabaseSync {
+  if (DB_PATH === ":memory:" || !existsSync(DB_PATH)) {
+    throw new Error("Collector health requires an existing on-disk database");
+  }
+  const db = new DatabaseSync(DB_PATH, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  db.exec("PRAGMA query_only = ON");
+  return db;
 }
 
 export function withTransaction<T>(fn: () => T): T {

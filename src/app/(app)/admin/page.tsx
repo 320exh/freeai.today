@@ -391,10 +391,23 @@ export default async function AdminPage({
           <ul className="flex flex-wrap gap-2" aria-label="Collector scheduler health">
             {collectorHealth.map((status) => {
               const tone = status.state === "healthy" ? "ok" : status.state === "failing" ? "bad" : "warn";
-              const label = status.state === "healthy" ? "Healthy" : status.state === "failing" ? "Failing" : "Stale";
+              const label = status.state === "healthy"
+                ? "Healthy"
+                : status.state === "expiring"
+                  ? "Expiring soon"
+                  : status.state === "failing"
+                    ? "Failing"
+                    : "Stale";
+              const evidenceCoverage = status.evidenceCoverage;
               const detail = status.consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT
                 ? `Last ${status.consecutiveFailures} non-dry runs failed`
-                : status.id === "google"
+                : evidenceCoverage
+                  ? `${evidenceCoverage.refreshedClaimCount}/${evidenceCoverage.requiredClaimCount} exact-ID claims refreshed · ` +
+                    `${evidenceCoverage.missingClaimCount} missing · ${evidenceCoverage.staleClaimCount} stale · ` +
+                    `${evidenceCoverage.unevaluatedClaimCount} unevaluated · ` +
+                    `${evidenceCoverage.freshUnknownClaimCount} explicit unknown · ` +
+                    `${evidenceCoverage.expiringSoonClaimCount} expire within 1 hour`
+                  : status.id === "google"
                   ? `${status.refreshComplete ? "Complete evidence refresh" : "Incomplete evidence refresh"} ${status.lastRefreshAgeLabel} · ${status.refreshedClaimCount ?? 0}/${status.requiredClaimCount ?? 24} required claims`
                   : `Last successful run ${status.lastRefreshAgeLabel}`;
 
@@ -408,7 +421,7 @@ export default async function AdminPage({
             })}
           </ul>
           <p className="text-[11.5px] text-[var(--fg-mute)]">
-            Stale after {COLLECTOR_STALE_AFTER_MS / 3_600_000} hours without success or a complete Gemini evidence refresh; marked failing after{" "}
+            Stale after {COLLECTOR_STALE_AFTER_MS / 3_600_000} hours or incomplete exact-ID evidence; warns within one hour of evidence expiry; marked failing after{" "}
             {CONSECUTIVE_FAILURE_LIMIT} consecutive failed non-dry runs.
           </p>
         </div>
