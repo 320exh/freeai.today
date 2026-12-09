@@ -1,17 +1,25 @@
 import { getDb } from "./db";
 import { GEMINI_EVIDENCE_MODEL_IDS } from "./collectors/gemini-evidence";
-import {
-  summarizeCollectorEvidence,
-  type CollectorEvidenceCoverage,
-  type CollectorEvidenceExpectation,
-  type StoredClaimEvidence,
-} from "./collector-evidence-health";
 
 export const COLLECTOR_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
-export const GEMINI_CLAIM_KEYS = ["catalog_listing", "pricing", "lifecycle"] as const;
 
+const GEMINI_CLAIM_KEYS = ["catalog_listing", "pricing", "lifecycle"] as const;
 /** One of each required claim key for every exact model ID in the Gemini set. */
 const GEMINI_REQUIRED_CLAIM_COUNT = GEMINI_EVIDENCE_MODEL_IDS.length * GEMINI_CLAIM_KEYS.length;
+const GEMINI_LIFECYCLE_STATUSES = new Set([
+  "current",
+  "current_restricted",
+  "scheduled_shutdown",
+  "deprecated_alias",
+  "shutdown",
+  "unknown",
+]);
+const GEMINI_PRICING_CLASSIFICATIONS = new Set([
+  "free_tier",
+  "free_tier_via_redirect",
+  "paid",
+  "unknown",
+]);
 
 export interface LatestCollectorFreshness {
   collectorId: string;
@@ -22,21 +30,18 @@ export interface LatestCollectorFreshness {
   refreshComplete: boolean;
   refreshedClaimCount: number | null;
   requiredClaimCount: number | null;
-  evidenceCoverage: CollectorEvidenceCoverage | null;
 }
 
-interface CollectorRunRow {
-  id: string;
+interface GeminiRunRow {
   collector_id: string;
   provider_name: string;
   started_at: string;
   finished_at: string | null;
   status: string;
   error_count: number | null;
-  summary: string | null;
 }
 
-interface ClaimEvidenceRow {
+interface GeminiEvidenceRow {
   availability_id: string;
   claim_key: string;
   value_json: string;
@@ -46,87 +51,92 @@ interface ClaimEvidenceRow {
   freshness_ttl_ms: number;
 }
 
-interface CollectorRunSummary {
-  evidenceExpectations?: CollectorEvidenceExpectation;
-}
+function isEvaluatedGeminiClaim(row: GeminiEvidenceRow, modelId: string): boolean {
+  if (
+    !row.source_id ||
+    !row.source_url ||
+    row.freshness_ttl_ms <= 0
+  ) {
+    return false;
+  }
 
-function parseEvidenceExpectations(summary: string | null): CollectorEvidenceExpectation | null {
-  if (!summary) return null;
+  let value: Record<string, unknown>;
   try {
-    const parsed = JSON.parse(summary) as CollectorRunSummary;
-    const expectations = parsed.evidenceExpectations;
-    if (
-      !expectations ||
-      !Array.isArray(expectations.exactModelIds) ||
-      !expectations.exactModelIds.every((id) => typeof id === "string") ||
-      !Array.isArray(expectations.claimKeys) ||
-      !expectations.claimKeys.every((claimKey) => typeof claimKey === "string")
-    ) {
-      return null;
-    }
-    return {
-      exactModelIds: expectations.exactModelIds,
-      claimKeys: expectations.claimKeys,
-    };
+    const parsed: unknown = JSON.parse(row.value_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    value = parsed as Record<string, unknown>;
   } catch {
-    return null;
+    return false;
+  }
+
+  if (value.exactModelId !== modelId) return false;
+
+  switch (row.claim_key) {
+    case "catalog_listing":
+      return typeof value.listed === "boolean" && typeof value.publicDocsMentioned === "boolean";
+    case "pricing":
+      if (
+        !GEMINI_PRICING_CLASSIFICATIONS.has(String(value.classification)) ||
+        typeof value.publishedFreeTier !== "boolean"
+      ) {
+        return false;
+      }
+      return value.classification === "free_tier" || value.classification === "free_tier_via_redirect"
+        ? value.publishedFreeTier
+        : !value.publishedFreeTier;
+    case "lifecycle":
+      return GEMINI_LIFECYCLE_STATUSES.has(String(value.status));
+    default:
+      return false;
   }
 }
 
-function availabilityIdFor(collectorId: string, exactModelId: string): string {
-  return collectorId === "openrouter"
-    ? `openrouter__${exactModelId}__openrouter`
-    : `${exactModelId}__${collectorId}`;
-}
-
-function getEvidenceCoverage(
+function getGeminiRunClaimCoverage(
   db: ReturnType<typeof getDb>,
-  collectorId: string,
-  run: Pick<CollectorRunRow, "started_at" | "finished_at">,
-  expectations: CollectorEvidenceExpectation,
-  now: number,
-): CollectorEvidenceCoverage {
-  const exactClaims = expectations.exactModelIds.flatMap((exactModelId) =>
-    expectations.claimKeys.map((claimKey) => ({
-      availabilityId: availabilityIdFor(collectorId, exactModelId),
-      exactModelId,
-      claimKey,
-    })),
-  );
-  const claimKeys = [...new Set(expectations.claimKeys)];
-  if (claimKeys.length === 0 || exactClaims.length === 0) {
-    return summarizeCollectorEvidence(
-      collectorId,
-      exactClaims,
-      new Map(),
-      { startedAt: run.started_at, finishedAt: run.finished_at ?? run.started_at },
-      now,
-    );
+  run: GeminiRunRow,
+): { refreshedClaimCount: number; allRequiredClaimsRefreshed: boolean } {
+  const startedAt = Date.parse(run.started_at);
+  const finishedAt = Date.parse(run.finished_at ?? "");
+  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt) || finishedAt < startedAt) {
+    return { refreshedClaimCount: 0, allRequiredClaimsRefreshed: false };
   }
+
+  const availabilityIds = GEMINI_EVIDENCE_MODEL_IDS.map((id) => `${id}__google`);
   const rows = db.prepare(
     `SELECT availability_id, claim_key, value_json, source_id, source_url, observed_at, freshness_ttl_ms
        FROM availability_claim_evidence
-      WHERE claim_key IN (${claimKeys.map(() => "?").join(",")})`,
-  ).all(...claimKeys) as unknown as ClaimEvidenceRow[];
-  const expectedAvailabilityIds = new Set(exactClaims.map((claim) => claim.availabilityId));
-  const evidenceByKey = new Map<string, StoredClaimEvidence>();
-  for (const row of rows) {
-    if (!expectedAvailabilityIds.has(row.availability_id)) continue;
-    evidenceByKey.set(`${row.availability_id}\u0000${row.claim_key}`, {
-      valueJson: row.value_json,
-      sourceId: row.source_id,
-      sourceUrl: row.source_url,
-      observedAt: row.observed_at,
-      freshnessTtlMs: Number(row.freshness_ttl_ms),
-    });
-  }
-  return summarizeCollectorEvidence(
-    collectorId,
-    exactClaims,
-    evidenceByKey,
-    { startedAt: run.started_at, finishedAt: run.finished_at ?? run.started_at },
-    now,
+      WHERE availability_id IN (${availabilityIds.map(() => "?").join(",")})
+        AND claim_key IN (${GEMINI_CLAIM_KEYS.map(() => "?").join(",")})`,
+  ).all(...availabilityIds, ...GEMINI_CLAIM_KEYS) as unknown as GeminiEvidenceRow[];
+  const rowsByKey = new Map(
+    rows.map((row) => [`${row.availability_id}\u0000${row.claim_key}`, row]),
   );
+
+  const refreshedClaimKeys = new Set<string>();
+  for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
+    for (const claimKey of GEMINI_CLAIM_KEYS) {
+      const row = rowsByKey.get(`${modelId}__google\u0000${claimKey}`);
+      if (!row) continue;
+      const observedAt = Date.parse(row.observed_at);
+      if (
+        Number.isFinite(observedAt) &&
+        observedAt >= startedAt &&
+        observedAt <= finishedAt &&
+        observedAt + row.freshness_ttl_ms >= finishedAt &&
+        isEvaluatedGeminiClaim(row, modelId)
+      ) {
+        refreshedClaimKeys.add(`${modelId}\u0000${claimKey}`);
+      }
+    }
+  }
+
+  const allRequiredClaimsRefreshed = GEMINI_EVIDENCE_MODEL_IDS.every((modelId) =>
+    GEMINI_CLAIM_KEYS.every((claimKey) => refreshedClaimKeys.has(`${modelId}\u0000${claimKey}`)),
+  );
+  return {
+    refreshedClaimCount: refreshedClaimKeys.size,
+    allRequiredClaimsRefreshed,
+  };
 }
 
 /**
@@ -135,81 +145,48 @@ function getEvidenceCoverage(
  * evaluated payloads inside that run's timestamps. An explicitly evaluated
  * `unknown` value counts as a claim; a retained older row does not.
  */
-export function getLatestCollectorFreshness(
-  now = Date.now(),
-  db: ReturnType<typeof getDb> = getDb(),
-): LatestCollectorFreshness[] {
+export function getLatestCollectorFreshness(): LatestCollectorFreshness[] {
+  const db = getDb();
   const rows = db.prepare(
     `SELECT cr.collector AS collector_id,
             COALESCE(p.name, cr.collector) AS provider_name,
-            cr.started_at,
-            cr.finished_at,
-            cr.summary
+            MAX(cr.finished_at) AS finished_at
        FROM collector_runs cr
        LEFT JOIN providers p ON p.id = cr.collector
       WHERE cr.status = 'success'
         AND cr.dry_run = 0
         AND cr.finished_at IS NOT NULL
         AND cr.collector <> 'google'
-        AND cr.id = (
-          SELECT latest.id
-            FROM collector_runs latest
-           WHERE latest.collector = cr.collector
-             AND latest.status = 'success'
-             AND latest.dry_run = 0
-             AND latest.finished_at IS NOT NULL
-           ORDER BY latest.finished_at DESC, latest.started_at DESC
-           LIMIT 1
-        )`,
-  ).all() as Omit<CollectorRunRow, "id" | "status" | "error_count">[];
+      GROUP BY cr.collector`,
+  ).all() as { collector_id: string; provider_name: string; finished_at: string }[];
 
-  const freshness: LatestCollectorFreshness[] = rows.map((row) => {
-    const expectations = parseEvidenceExpectations(row.summary);
-    const evidenceCoverage = expectations
-      ? getEvidenceCoverage(db, row.collector_id, row, expectations, now)
-      : null;
-    return {
-      collectorId: row.collector_id,
-      providerName: row.provider_name,
-      finishedAt: row.finished_at!,
-      latestRunStatus: "success",
-      // A successful run from before exact-ID expectations were recorded is
-      // not sufficient evidence for current route claims.
-      refreshComplete: evidenceCoverage?.complete ?? false,
-      refreshedClaimCount: evidenceCoverage?.refreshedClaimCount ?? null,
-      requiredClaimCount: evidenceCoverage?.requiredClaimCount ?? null,
-      evidenceCoverage,
-    };
-  });
+  const freshness: LatestCollectorFreshness[] = rows.map((row) => ({
+    collectorId: row.collector_id,
+    providerName: row.provider_name,
+    finishedAt: row.finished_at,
+    latestRunStatus: "success",
+    refreshComplete: true,
+    refreshedClaimCount: null,
+    requiredClaimCount: null,
+  }));
 
   const latestGeminiRun = db.prepare(
-    `SELECT cr.id,
-            cr.collector AS collector_id,
+    `SELECT cr.collector AS collector_id,
             COALESCE(p.name, cr.collector) AS provider_name,
             cr.started_at,
             cr.finished_at,
             cr.status,
-            cr.error_count,
-            cr.summary
+            cr.error_count
        FROM collector_runs cr
        LEFT JOIN providers p ON p.id = cr.collector
       WHERE cr.collector = 'google'
         AND cr.dry_run = 0
       ORDER BY cr.started_at DESC, cr.finished_at DESC
       LIMIT 1`,
-  ).get() as CollectorRunRow | undefined;
+  ).get() as GeminiRunRow | undefined;
 
   if (latestGeminiRun) {
-    const coverage = getEvidenceCoverage(
-      db,
-      latestGeminiRun.collector_id,
-      latestGeminiRun,
-      {
-        exactModelIds: [...GEMINI_EVIDENCE_MODEL_IDS],
-        claimKeys: [...GEMINI_CLAIM_KEYS],
-      },
-      now,
-    );
+    const coverage = getGeminiRunClaimCoverage(db, latestGeminiRun);
     const canComplete =
       (latestGeminiRun.status === "success" || latestGeminiRun.status === "partial") &&
       (latestGeminiRun.error_count ?? 0) === 0;
@@ -218,10 +195,9 @@ export function getLatestCollectorFreshness(
       providerName: latestGeminiRun.provider_name,
       finishedAt: latestGeminiRun.finished_at ?? latestGeminiRun.started_at,
       latestRunStatus: latestGeminiRun.status,
-      refreshComplete: canComplete && coverage.complete,
+      refreshComplete: canComplete && coverage.allRequiredClaimsRefreshed,
       refreshedClaimCount: coverage.refreshedClaimCount,
       requiredClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
-      evidenceCoverage: coverage,
     });
   }
 

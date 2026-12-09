@@ -85,42 +85,6 @@ beforeEach(() => {
 });
 
 describe("Groq evidence in the normal model pages", () => {
-  it("keeps a fresh explicit withheld observation for an exact ID absent from the Free Plan list", async () => {
-    const listedId = "openai/gpt-oss-20b";
-    const withheldId = "allam-2-7b";
-    const report = await runGroqCollector({
-      apiKey: "test-key",
-      fetchImpl: groqFetch([listedId], [listedId, withheldId]),
-    });
-    expect(report.status).toBe("success");
-    expect(report.evidenceExpectations?.exactModelIds).toContain(withheldId);
-
-    const db = getDb();
-    const availability = db.prepare(
-      "SELECT COUNT(*) AS count FROM availability WHERE id = ?",
-    ).get(`${withheldId}__groq`) as { count: number };
-    expect(availability.count).toBe(0);
-
-    const evidence = db.prepare(
-      `SELECT claim_key, value_json
-         FROM availability_claim_evidence
-        WHERE availability_id = ?
-        ORDER BY claim_key`,
-    ).all(`${withheldId}__groq`) as { claim_key: string; value_json: string }[];
-    expect(evidence.map(({ claim_key }) => claim_key)).toEqual([
-      "catalog_listing",
-      "free_plan_inclusion",
-    ]);
-    expect(JSON.parse(evidence[0].value_json)).toMatchObject({
-      exactModelId: withheldId,
-      listed: false,
-    });
-    expect(JSON.parse(evidence[1].value_json)).toMatchObject({
-      exactModelId: withheldId,
-      included: true,
-    });
-  });
-
   it("keeps OpenRouter catalog evidence labeled as listed on the slash-ID detail route", async () => {
     const report = await runOpenRouterCollector({ fetchImpl: openRouterFetch() });
     expect(report.status).toBe("success");
