@@ -92,22 +92,6 @@ export interface CollectorRunReport {
   modelsRemoved: number;
   freeRoutesAdded: number;
   freeRoutesRemoved: number;
-  /** Expected exact-ID evidence for the health check; omitted when no live evaluation ran. */
-  evidenceExpectations?: {
-    exactModelIds: string[];
-    claimKeys: string[];
-  };
-}
-
-function setEvidenceExpectations(
-  report: CollectorRunReport,
-  exactModelIds: Iterable<string>,
-  claimKeys: readonly string[],
-): void {
-  report.evidenceExpectations = {
-    exactModelIds: [...new Set(exactModelIds)].sort(),
-    claimKeys: [...claimKeys],
-  };
 }
 
 export interface RunOptions {
@@ -439,24 +423,6 @@ export async function runOpenRouterCollector(opts: RunOptions = {}): Promise<Col
         report.freeRoutesRemoved++;
       }
     }
-  }
-
-  if (!dryRun && sourceId) {
-    const exactModelIds = new Set([
-      ...normalized.map((model) => model.raw.id),
-      ...currentActive.map(externalIdFromAvailId),
-    ]);
-    const evidenceRecords = [...exactModelIds].map((exactModelId) => {
-      const listedModel = normalizedByExternalId.get(exactModelId);
-      return {
-        availabilityId: `${PREFIX}${exactModelId}${SUFFIX}`,
-        observations: listedModel
-          ? getOpenRouterClaimEvidence(listedModel.raw, listedModel.free.pricingClass)
-          : getOpenRouterUnlistedEvidence(exactModelId),
-      };
-    });
-    sink.recordClaimEvidenceBatch(evidenceRecords, sourceId);
-    setEvidenceExpectations(report, exactModelIds, ["catalog_listing", "pricing"]);
   }
 
   report.finishedAt = new Date().toISOString();
@@ -957,11 +923,6 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   }
 
   if (!dryRun && officialEvidence) {
-    setEvidenceExpectations(
-      report,
-      GEMINI_EVIDENCE_MODEL_IDS,
-      ["catalog_listing", "pricing", "lifecycle"],
-    );
     for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
       const evidence = officialEvidence.evidenceByModelId.get(modelId);
       if (!evidence) continue;
@@ -1308,20 +1269,6 @@ export async function runGroqCollector(opts: RunOptions = {}): Promise<Collector
     }
   }
 
-  if (!dryRun) {
-    const exactModelIds = new Set([
-      ...rawModels.map((model) => model.name.replace(/^models\//, "")),
-      ...collector.getFreePlanEntries().map((entry) => entry.id),
-      ...currentActive.map(externalIdFromGroqAvailId),
-    ]);
-    const evidenceRecords = [...exactModelIds].map((exactModelId) => ({
-      availabilityId: `${exactModelId}__${GROQ_PROVIDER_ID}`,
-      observations: collector.getClaimEvidence(exactModelId),
-    }));
-    sink.recordClaimEvidenceBatch(evidenceRecords, rateSrc);
-    setEvidenceExpectations(report, exactModelIds, ["catalog_listing", "free_plan_inclusion"]);
-  }
-
   report.finishedAt = new Date().toISOString();
   if (report.errors.length > 0 && report.status === "success") report.status = "partial";
 
@@ -1652,33 +1599,6 @@ export async function runSambaNovaCollector(opts: RunOptions = {}): Promise<Coll
         report.freeRoutesRemoved++;
       }
     }
-  }
-
-  if (!dryRun && modelsDocument) {
-    const freeTierEntries = collector.getFreeTierEntries();
-    const exactModelIds = new Set([
-      ...rawModels.map((model) => model.id),
-      ...freeTierEntries.map((entry) => entry.id),
-      ...currentActiveIds.map(externalIdFromSambaNovaAvailId),
-    ]);
-    const evidenceRecords = [...exactModelIds].map((exactModelId) => ({
-      availabilityId: `${exactModelId}__${SAMBANOVA_PROVIDER_ID}`,
-      observations: getSambaNovaClaimEvidence(
-        exactModelId,
-        rawModels,
-        freeTierEntries,
-        modelsDocument,
-      ),
-    }));
-    sink.recordClaimEvidenceBatch(evidenceRecords, rateLimitsSource);
-    setEvidenceExpectations(report, exactModelIds, [
-      "catalog_listing",
-      "free_plan_inclusion",
-      "preview_restriction",
-      "capacity_restriction",
-      "account_eligibility",
-      "pricing",
-    ]);
   }
 
   report.finishedAt = new Date().toISOString();

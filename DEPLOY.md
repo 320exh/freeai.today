@@ -158,36 +158,12 @@ flock -n data/.collect.lock npm run collect:all
 `collect:all` resolves the DB via the same cwd/`data` (or `FREEAI_DB_PATH`), so run it from
 the project root with the same env as the web server.
 
-`npm run collect:health` is a read-only check of local SQLite state; it makes no upstream
-requests and performs no database writes. It exits non-zero if a collector has no successful
-run, its last success is at least six hours old, its required exact-ID evidence is incomplete,
-or its last three non-dry runs all failed. Successful collector summaries record the exact IDs
-and claims expected in that refresh. The check verifies catalog and pricing evidence for
-OpenRouter, catalog and Free Plan evidence for Groq, all 24 required exact-ID Gemini claims,
-and all six SambaNova claims for catalog, published Free Tier, Preview/capacity, account
-eligibility, and pricing. It reports missing, stale, and unevaluated claims separately; a
-freshly observed explicit `unknown` is counted as evaluated evidence, not as proof of access.
-An exact-ID claim expiring within one hour is a warning (`expiring`), while a fully stale
-refresh is an error. `--json` emits machine-readable status, a stable
-`collector-health:<provider>` notification key, and the suggested check/expiry intervals.
-
-The health check is not scheduled automatically. A proposed health-only cadence is every
-15 minutes, with a one-hour-before-expiry warning. This does not change the collector timer.
-An owner-approved notifier can persist the last state by notification key, emit only when a
-provider changes into warning/failure, and send one recovery when it returns to healthy; the
-health command itself does not store state or send notifications. No timer or notifier is
-configured by this change.
-
-Existing successful run summaries do not contain the new exact-ID expectation list. After
-deploying this code, those legacy runs are reported stale until each provider completes a
-successful non-dry refresh that records its expectations and claim observations.
-
-For off-server downtime detection, use a monitor running outside the application host to
-request `https://freeai.today/api/health` periodically and alert on connection/timeout failures
-or a non-200 / `{ "ok": false }` response. The endpoint reports database reachability and the
-age of the latest successful collector run. A separate remote poll or heartbeat is needed to
-monitor each collector independently; a local timer cannot report that its own host is down.
-This repository change does not configure either monitor.
+`npm run collect:health` is a read-only check for all registered collectors. It exits
+non-zero if a collector has no successful run, its last success is at least six hours old,
+or its last three non-dry runs all failed. It reports each collector and the age of its last
+successful data; the deployment smoke test and admin badges use the same check. This command
+is not scheduled automatically. Connecting it to a host monitor or notifier requires separate
+owner approval.
 
 The public data banner shows the age of each collector's latest fully successful, non-dry-run
 `finished_at`. It switches to a warning tone at six hours; partial, failed, and dry-run results

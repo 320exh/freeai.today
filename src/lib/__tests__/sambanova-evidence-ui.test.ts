@@ -47,10 +47,7 @@ environments. These models have limited capacity and may be removed at short not
 | **Google** | \`gemma-4-31B-it\` | 128k tokens |
 `;
 
-function sambaNovaFetch(
-  modelsMarkdown = MODELS_MARKDOWN,
-  catalogIds: readonly string[] = MODEL_IDS,
-): FetchLike {
+function sambaNovaFetch(modelsMarkdown = MODELS_MARKDOWN): FetchLike {
   return vi.fn(async (url: string) => {
     if (url === SAMBANOVA_MODELS_API_URL) {
       return {
@@ -58,7 +55,7 @@ function sambaNovaFetch(
         status: 200,
         headers: { get: () => null },
         json: async () => ({
-          data: catalogIds.map((id) => ({
+          data: MODEL_IDS.map((id) => ({
             id,
             // Deliberately private-looking upstream metadata must not leak into
             // public claim values or account-specific display fields.
@@ -113,39 +110,6 @@ beforeEach(() => {
 });
 
 describe("SambaNova evidence in /models and model detail pages", () => {
-  it("records six exact-ID observations for a published Free Tier model withheld from the account catalog", async () => {
-    const listedId = "gpt-oss-120b";
-    const withheldId = "gemma-4-31B-it";
-    const report = await runSambaNovaCollector({
-      apiKey: "test-secret-key",
-      fetchImpl: sambaNovaFetch(MODELS_MARKDOWN, [listedId]),
-    });
-    expect(report.status).toBe("success");
-    expect(report.evidenceExpectations?.exactModelIds).toEqual([withheldId, listedId].sort());
-
-    const db = getDb();
-    expect(db.prepare("SELECT COUNT(*) AS count FROM availability WHERE id = ?")
-      .get(`${withheldId}__sambanova`)).toMatchObject({ count: 0 });
-    const evidence = db.prepare(
-      `SELECT claim_key, value_json
-         FROM availability_claim_evidence
-        WHERE availability_id = ?
-        ORDER BY claim_key`,
-    ).all(`${withheldId}__sambanova`) as { claim_key: string; value_json: string }[];
-    expect(evidence.map(({ claim_key }) => claim_key).sort()).toEqual([
-      "account_eligibility",
-      "capacity_restriction",
-      "catalog_listing",
-      "free_plan_inclusion",
-      "preview_restriction",
-      "pricing",
-    ].sort());
-    expect(JSON.parse(evidence.find(({ claim_key }) => claim_key === "catalog_listing")!.value_json))
-      .toMatchObject({ exactModelId: withheldId, listed: false });
-    expect(JSON.parse(evidence.find(({ claim_key }) => claim_key === "free_plan_inclusion")!.value_json))
-      .toMatchObject({ exactModelId: withheldId, included: true });
-  });
-
   it("shows exact IDs and separate current claims without treating published limits as account quotas", async () => {
     const report = await runSambaNovaCollector({
       apiKey: "test-secret-key",

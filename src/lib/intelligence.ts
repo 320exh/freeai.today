@@ -170,7 +170,7 @@ export function buildFreeAccessRoutes(force = false): FreeAccessRoute[] {
         accessType: a.accessType,
         status: a.status,
         isFree: true,
-        freePricing: describeFreePricing(a),
+        freePricing: freePricingText(a),
         freeQuotaText: freeQuotaText(a),
         rateLimitRpm: a.rateLimitRpm,
         rateLimitTpm: a.rateLimitTpm,
@@ -250,16 +250,8 @@ function bestSourceReliability(sources: Source[]): VerificationConfidence {
   return best;
 }
 
-export function describeFreePricing(a: Availability): string {
-  if (!isRouteFree(a.accessType, a.inputPricePerMillion, a.outputPricePerMillion)) return "Paid";
-  if (a.accessType === "free_local") return "No hosted token price (runs locally)";
-
-  const prices = [
-    a.inputPricePerMillion == null ? null : `$${a.inputPricePerMillion}/M in`,
-    a.outputPricePerMillion == null ? null : `$${a.outputPricePerMillion}/M out`,
-  ].filter((price): price is string => price !== null);
-  if (prices.length === 0) return "Free access; per-token pricing unknown";
-  return `Reported token prices: ${prices.join(" · ")}`;
+function freePricingText(a: Availability): string {
+  return isRouteFree(a.accessType, a.inputPricePerMillion, a.outputPricePerMillion) ? "Free ($0)" : "Paid";
 }
 
 function freeQuotaText(a: Availability): string {

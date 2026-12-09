@@ -289,20 +289,6 @@ export class DbCollectorSink implements CollectorSink {
     }
   }
 
-  /** Persist exact-source evidence even when routes are deliberately withheld. */
-  recordClaimEvidenceBatch(
-    records: readonly { availabilityId: string; observations: ClaimEvidenceObservation[] }[],
-    sourceId: string,
-  ): void {
-    const nonEmptyRecords = records.filter((record) => record.observations.length > 0);
-    if (nonEmptyRecords.length === 0) return;
-    withTransaction(() => {
-      for (const record of nonEmptyRecords) {
-        this.recordClaims(record.availabilityId, record.observations, sourceId);
-      }
-    });
-  }
-
   recordClaimEvidence(
     availabilityId: string,
     observations: ClaimEvidenceObservation[],
@@ -1111,7 +1097,7 @@ export class DbCollectorSink implements CollectorSink {
     availabilityId: string,
     reason: string,
     sourceId: string,
-    claimObservations: ClaimEvidenceObservation[],
+    claimObservation: ClaimEvidenceObservation,
   ): boolean {
     return withTransaction(() => {
       const db = getDb();
@@ -1137,7 +1123,7 @@ export class DbCollectorSink implements CollectorSink {
         sourceUrl: OPENROUTER_SOURCE_URL,
         notes: reason,
       });
-      this.recordClaims(availabilityId, claimObservations, sourceId);
+      this.recordClaims(availabilityId, [claimObservation], sourceId);
       invalidateRouteCache();
       return true;
     });
