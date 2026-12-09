@@ -95,6 +95,8 @@ describe("Groq evidence in the normal model pages", () => {
     expect(detail).toContain("meta-llama/llama-3.1-8b:free");
     expect(detail).toContain(" · listed</div>");
     expect(detail).not.toContain(" · inactive</div>");
+    expect(detail).not.toContain("After free");
+    expect(detail).not.toContain("Reported token prices");
   });
 
   it("shows a route as listed only when both fresh exact-ID observations match", async () => {
@@ -121,6 +123,8 @@ describe("Groq evidence in the normal model pages", () => {
     expect(detail).toContain("Catalog listing · current");
     expect(detail).toContain("Free Plan inclusion · current");
     expect(detail).toContain("account-specific eligibility");
+    expect(detail).not.toContain("After free");
+    expect(detail).not.toContain("Reported token prices");
   });
 
   it("marks the route last-listed and stale when either exact-ID observation is missing", async () => {
