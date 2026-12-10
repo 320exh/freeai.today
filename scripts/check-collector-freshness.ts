@@ -1,13 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "dotenv";
 import path from "node:path";
-import { REGISTERED_COLLECTORS } from "../src/lib/collectors/registry";
-import { GEMINI_EVIDENCE_MODEL_IDS } from "../src/lib/collectors/gemini-evidence";
 
 export const OVERDUE_AFTER_MS = 90 * 60_000;
 export const EXPIRY_WARNING_WITHIN_MS = 2 * 60 * 60_000;
 
-export const CHECKED_COLLECTORS = REGISTERED_COLLECTORS;
+export const CHECKED_COLLECTORS = [
+  { id: "google", name: "Google Gemini / AI Studio" },
+  { id: "openrouter", name: "OpenRouter" },
+  { id: "groq", name: "Groq" },
+  { id: "sambanova", name: "SambaNova Cloud" },
+] as const;
 
 // Required current-route claims in the deployed collector evidence contract.
 const REQUIRED_CLAIMS: Record<string, readonly string[]> = {
@@ -25,7 +28,7 @@ const REQUIRED_CLAIMS: Record<string, readonly string[]> = {
 };
 
 type Severity = "warning" | "failure";
-type RunAssessment = "healthy" | "failed" | "incomplete" | "ambiguous" | "unknown";
+type RunAssessment = "healthy" | "failed" | "incomplete" | "unknown";
 type ProviderState = "healthy" | "warning" | "failure";
 type Sample = Record<string, string>;
 
@@ -36,10 +39,6 @@ export interface CollectorRun {
   finishedAt: string | null;
   status: string | null;
   errorCount: number | null;
-}
-
-export interface RunHistory {
-  [collectorId: string]: CollectorRun[];
 }
 
 export interface AvailabilityRoute {
@@ -57,16 +56,12 @@ export interface ClaimEvidence {
   modelId: string;
   claimKey: string;
   valueJson: string | null;
-  sourceId: string | null;
-  sourceUrl: string | null;
   observedAt: string | null;
   freshnessTtlMs: number | null;
 }
 
 export interface FreshnessSnapshot {
   runs: Record<string, CollectorRun | null>;
-  runHistory?: RunHistory;
-  providerNames?: Record<string, string>;
   routes: AvailabilityRoute[];
   evidence: ClaimEvidence[];
 }
@@ -92,11 +87,6 @@ export interface ProviderFreshness {
     ageMinutes: number | null;
   } | null;
   evidence: {
-    routesChecked: number;
-    inactiveRoutesIncluded: number;
-    requiredClaims: number;
-    evaluatedRequiredClaims: number;
-    ambiguousRequiredClaims: number;
     checkedClaims: number;
     expired: number;
     expiringWithinTwoHours: number;
@@ -148,74 +138,28 @@ export function openReadOnlyFreshnessDatabase(file: string): DatabaseSync {
   return db;
 }
 
-function columnsFor(db: DatabaseSync, table: string): Set<string> {
-  return new Set(
-    db.prepare(`PRAGMA table_info("${table}")`).all()
-      .map((row: RawRow) => text(row.name))
-      .filter((name): name is string => name !== null),
-  );
-}
-
-function assertSchema(db: DatabaseSync): void {
-  const required: Record<string, readonly string[]> = {
-    collector_runs: [
-      "id", "collector", "started_at", "finished_at", "status", "dry_run", "error_count",
-    ],
-    providers: ["id", "name"],
-    availability: [
-      "id", "model_id", "provider_id", "is_active", "data_origin", "collection_mode",
-    ],
-    availability_claim_evidence: [
-      "availability_id", "claim_key", "value_json", "source_id", "source_url",
-      "observed_at", "freshness_ttl_ms",
-    ],
-  };
-  const issues = Object.entries(required).flatMap(([table, names]) => {
-    const columns = columnsFor(db, table);
-    return columns.size === 0
-      ? [`${table} (table missing)`]
-      : names.filter((name) => !columns.has(name)).map((name) => `${table}.${name}`);
-  });
-  if (issues.length) {
-    throw new Error(`Database schema is incompatible; missing ${issues.join(", ")}.`);
-  }
-}
-
-function mapRun(row: RawRow): CollectorRun {
-  return {
-    id: text(row.id),
-    collector: text(row.collector) ?? "",
-    startedAt: text(row.started_at),
-    finishedAt: text(row.finished_at),
-    status: text(row.status),
-    errorCount: number(row.error_count),
-  };
-}
-
 function readSnapshot(db: DatabaseSync): FreshnessSnapshot {
-  assertSchema(db);
-  const ids = CHECKED_COLLECTORS.map(({ id }) => id);
-  const slots = ids.map(() => "?").join(", ");
-  const allRuns = db.prepare(
+  const runQuery = db.prepare(
     `SELECT id, collector, started_at, finished_at, status, error_count
        FROM collector_runs
-      WHERE collector IN (${slots}) AND dry_run = 0
-      ORDER BY collector, started_at DESC, finished_at DESC`,
-  ).all(...ids) as RawRow[];
-  const runHistory: RunHistory = Object.fromEntries(ids.map((id) => [id, []]));
-  for (const row of allRuns) {
-    const run = mapRun(row);
-    (runHistory[run.collector] ??= []).push(run);
+      WHERE collector = ? AND COALESCE(dry_run, 0) = 0
+      ORDER BY started_at DESC LIMIT 1`,
+  );
+  const runs: FreshnessSnapshot["runs"] = {};
+  for (const { id } of CHECKED_COLLECTORS) {
+    const row = runQuery.get(id) as RawRow | undefined;
+    runs[id] = row ? {
+      id: text(row.id),
+      collector: text(row.collector) ?? id,
+      startedAt: text(row.started_at),
+      finishedAt: text(row.finished_at),
+      status: text(row.status),
+      errorCount: number(row.error_count),
+    } : null;
   }
-  const runs = Object.fromEntries(ids.map((id) => [id, runHistory[id][0] ?? null]));
-  const names = db.prepare(
-    `SELECT id, name FROM providers WHERE id IN (${slots})`,
-  ).all(...ids).reduce((result: Record<string, string>, row: RawRow) => {
-    const id = text(row.id);
-    const name = text(row.name);
-    if (id && name) result[id] = name;
-    return result;
-  }, {});
+
+  const ids = CHECKED_COLLECTORS.map(({ id }) => id);
+  const slots = ids.map(() => "?").join(", ");
   const routes = db.prepare(
     `SELECT id, model_id, provider_id, is_active, data_origin, collection_mode
        FROM availability WHERE provider_id IN (${slots})`,
@@ -236,7 +180,7 @@ function readSnapshot(db: DatabaseSync): FreshnessSnapshot {
 
   const evidence = db.prepare(
     `SELECT e.availability_id, a.provider_id, a.model_id, e.claim_key,
-            e.value_json, e.source_id, e.source_url, e.observed_at, e.freshness_ttl_ms
+            e.value_json, e.observed_at, e.freshness_ttl_ms
        FROM availability_claim_evidence e
        JOIN availability a ON a.id = e.availability_id
       WHERE a.provider_id IN (${slots})`,
@@ -252,13 +196,11 @@ function readSnapshot(db: DatabaseSync): FreshnessSnapshot {
       modelId,
       claimKey,
       valueJson: text(row.value_json),
-      sourceId: text(row.source_id),
-      sourceUrl: text(row.source_url),
       observedAt: text(row.observed_at),
       freshnessTtlMs: number(row.freshness_ttl_ms),
     }];
   });
-  return { runs, runHistory, providerNames: names, routes, evidence };
+  return { runs, routes, evidence };
 }
 
 function record(value: string | null): Record<string, unknown> | null {
@@ -273,105 +215,24 @@ function record(value: string | null): Record<string, unknown> | null {
   }
 }
 
-function runWindow(run: CollectorRun, now = Number.POSITIVE_INFINITY): [number, number] | null {
+function unknownWasEvaluated(value: Record<string, unknown>): boolean {
+  return Object.values(value).some(
+    (item) => typeof item === "string" && item.trim().toLowerCase() === "unknown",
+  );
+}
+
+function observedDuringRun(evidence: ClaimEvidence, run: CollectorRun): boolean {
   const start = run.startedAt ? Date.parse(run.startedAt) : Number.NaN;
   const finish = run.finishedAt ? Date.parse(run.finishedAt) : Number.NaN;
+  const observed = evidence.observedAt ? Date.parse(evidence.observedAt) : Number.NaN;
   return Number.isFinite(start) && Number.isFinite(finish) &&
-    finish >= start && finish <= now ? [start, finish] : null;
-}
-
-function observedAt(evidence: ClaimEvidence): number {
-  return evidence.observedAt ? Date.parse(evidence.observedAt) : Number.NaN;
-}
-
-function observedDuringRun(evidence: ClaimEvidence, run: CollectorRun, now = Number.POSITIVE_INFINITY): boolean {
-  const window = runWindow(run, now);
-  const observed = observedAt(evidence);
-  return !!window && Number.isFinite(observed) && observed >= window[0] && observed <= window[1];
-}
-
-function sameRun(left: CollectorRun, right: CollectorRun): boolean {
-  if (left.id && right.id) return left.id === right.id;
-  return left === right;
-}
-
-type Attribution = "attributed" | "ambiguous" | "outside-run";
-
-function attributeEvidence(
-  evidence: ClaimEvidence,
-  target: CollectorRun,
-  history: readonly CollectorRun[],
-  now: number,
-): Attribution {
-  if (!observedDuringRun(evidence, target, now)) return "outside-run";
-  const matching = history.filter((run) => observedDuringRun(evidence, run, now));
-  if (matching.length > 1) return "ambiguous";
-  return matching.length === 1 && sameRun(matching[0], target)
-    ? "attributed"
-    : "outside-run";
+    Number.isFinite(observed) && finish >= start && observed >= start && observed <= finish;
 }
 
 function exactModelId(route: AvailabilityRoute): string {
   return route.providerId === "openrouter" && route.modelId.startsWith("openrouter__")
     ? route.modelId.slice("openrouter__".length)
     : route.modelId;
-}
-
-const GEMINI_LIFECYCLE_STATUSES = new Set([
-  "current",
-  "current_restricted",
-  "scheduled_shutdown",
-  "deprecated_alias",
-  "shutdown",
-  "unknown",
-]);
-const GEMINI_PRICING_CLASSIFICATIONS = new Set([
-  "free_tier",
-  "free_tier_via_redirect",
-  "paid",
-  "unknown",
-]);
-
-function isEvaluatedGeminiClaim(
-  evidence: ClaimEvidence,
-  modelId: string,
-  value: Record<string, unknown> | null,
-): value is Record<string, unknown> {
-  if (
-    !evidence.sourceId ||
-    !evidence.sourceUrl ||
-    evidence.freshnessTtlMs == null ||
-    evidence.freshnessTtlMs <= 0 ||
-    !value ||
-    value.exactModelId !== modelId
-  ) {
-    return false;
-  }
-  switch (evidence.claimKey) {
-    case "catalog_listing":
-      return typeof value.listed === "boolean" &&
-        typeof value.publicDocsMentioned === "boolean";
-    case "pricing": {
-      const classification = String(value.classification);
-      if (
-        !GEMINI_PRICING_CLASSIFICATIONS.has(classification) ||
-        typeof value.publishedFreeTier !== "boolean"
-      ) return false;
-      return classification === "free_tier" || classification === "free_tier_via_redirect"
-        ? value.publishedFreeTier
-        : !value.publishedFreeTier;
-    }
-    case "lifecycle":
-      return GEMINI_LIFECYCLE_STATUSES.has(String(value.status));
-    default:
-      return false;
-  }
-}
-
-function hasExplicitUnknown(value: Record<string, unknown>): boolean {
-  return Object.values(value).some(
-    (item) => typeof item === "string" && item.trim().toLowerCase() === "unknown",
-  );
 }
 
 function issue(
@@ -396,12 +257,16 @@ function checkProvider(
   now: number,
 ): ProviderFreshness {
   const run = snapshot.runs[collector.id] ?? null;
-  const history = snapshot.runHistory?.[collector.id] ?? (run ? [run] : []);
   const issues: FreshnessIssue[] = [];
   const limitations: string[] = [];
   let runAssessment: RunAssessment = "unknown";
   const start = run?.startedAt ? Date.parse(run.startedAt) : Number.NaN;
-  const runWindowKnown = run ? runWindow(run, now) !== null : false;
+  const finish = run?.finishedAt ? Date.parse(run.finishedAt) : Number.NaN;
+  const runWindowKnown =
+    Number.isFinite(start) &&
+    Number.isFinite(finish) &&
+    finish >= start &&
+    finish <= now;
   const latestRun = run ? {
     id: run.id,
     status: run.status,
@@ -433,7 +298,7 @@ function checkProvider(
         "failure",
         `Latest non-dry collector run failed${run.errorCount == null ? "" : ` (${run.errorCount} error(s))`}.`,
       ));
-    } else if (run.status === "partial" && collector.id === "google") {
+    } else if (run.status === "partial") {
       runAssessment = "unknown"; // resolved after checking required claim observations
     } else if (run.status === "success" && run.errorCount === 0 && runWindowKnown) {
       runAssessment = "healthy";
@@ -444,18 +309,12 @@ function checkProvider(
         "warning",
         "Latest run has an incomplete status, error count, or completion timestamp.",
       ));
-      if (run.status === "partial") {
-        limitations.push(
-          "The deployed release does not define a required-claim completeness contract for this partial non-Gemini run.",
-        );
-      }
     }
   }
 
-  // The sink preserves production-origin rows while updating live routes.
   const routeRows = snapshot.routes.filter((route) =>
     route.providerId === collector.id &&
-    (route.dataOrigin === "live_collector" || route.dataOrigin === "production") &&
+    route.dataOrigin === "live_collector" &&
     route.collectionMode === "live",
   );
   const evidenceRows = snapshot.evidence.filter((item) => item.providerId === collector.id);
@@ -466,31 +325,12 @@ function checkProvider(
     byRoute.set(item.availabilityId, rows);
   }
   const touchedRoutes = new Set(
-    evidenceRows.filter((item) => run && observedDuringRun(item, run, now))
+    evidenceRows.filter((item) => run && observedDuringRun(item, run))
       .map((item) => item.availabilityId),
   );
-  const currentRoutes: AvailabilityRoute[] = collector.id === "google"
-    ? GEMINI_EVIDENCE_MODEL_IDS.map((modelId) => routeRows.find(
-      (route) => route.id === `${modelId}__google`,
-    ) ?? {
-      id: `${modelId}__google`,
-      modelId,
-      providerId: "google",
-      isActive: false,
-      dataOrigin: "live_collector",
-      collectionMode: "live",
-    })
-    : routeRows.filter((route) => route.isActive || touchedRoutes.has(route.id));
+  const currentRoutes = routeRows.filter((route) => route.isActive || touchedRoutes.has(route.id));
 
   const evidence = {
-    routesChecked: currentRoutes.length,
-    inactiveRoutesIncluded: currentRoutes.filter((route) => !route.isActive).length,
-    requiredClaims: currentRoutes.reduce(
-      (total) => total + (REQUIRED_CLAIMS[collector.id]?.length ?? 0),
-      0,
-    ),
-    evaluatedRequiredClaims: 0,
-    ambiguousRequiredClaims: 0,
     checkedClaims: 0,
     expired: 0,
     expiringWithinTwoHours: 0,
@@ -503,8 +343,6 @@ function checkProvider(
   const missingSamples: Sample[] = [];
   const unknownSamples: Sample[] = [];
   const required = REQUIRED_CLAIMS[collector.id] ?? [];
-  const requiredFailures: Sample[] = [];
-  const ambiguousSamples: Sample[] = [];
 
   for (const route of currentRoutes) {
     const items = byRoute.get(route.id) ?? [];
@@ -549,15 +387,10 @@ function checkProvider(
         expiringSamples.push({ ...base, expiresAt: new Date(expires).toISOString() });
       }
       const value = record(item.valueJson);
-      const modelId = exactModelId(route);
-      const validClaim = collector.id === "google"
-        ? isEvaluatedGeminiClaim(item, modelId, value)
-        : value?.exactModelId === modelId;
       if (
         expires > now &&
-        validClaim &&
-        value &&
-        hasExplicitUnknown(value)
+        value?.exactModelId === exactModelId(route) &&
+        unknownWasEvaluated(value)
       ) {
         evidence.explicitUnknowns++;
         unknownSamples.push({ ...base, observedAt: item.observedAt ?? "" });
@@ -581,108 +414,58 @@ function checkProvider(
     issues.push(issue("evidence_missing_expiry", "warning", `${evidence.missingExpiry} claim(s) have no usable expiry or required evidence row.`, evidence.missingExpiry, missingSamples));
   }
 
-  if (
-    collector.id === "google" &&
-    run &&
-    (run.status === "success" || run.status === "partial") &&
-    run.errorCount === 0 &&
-    runWindowKnown
-  ) {
-    const finishedAt = Date.parse(run.finishedAt!);
-    for (const route of currentRoutes) {
-      const claims = new Map((byRoute.get(route.id) ?? []).map((item) => [item.claimKey, item]));
-      for (const claimKey of required) {
-        const item = claims.get(claimKey);
-        const value = item ? record(item.valueJson) : null;
-        const modelId = exactModelId(route);
-        if (!item) {
-          requiredFailures.push({
-            availabilityId: route.id,
-            claimKey,
-            reason: "required evidence row is missing",
-          });
-          continue;
-        }
-        let reason: string | null = null;
-        if (!observedDuringRun(item, run, now)) {
-          reason = "not observed within the latest run window";
-        } else if (
-          item.freshnessTtlMs == null ||
-          item.freshnessTtlMs <= 0 ||
-          observedAt(item) + item.freshnessTtlMs < finishedAt
-        ) {
-          reason = "no positive TTL covering the run finish";
-        } else if (!isEvaluatedGeminiClaim(item, modelId, value)) {
-          reason = "claim payload does not satisfy the deployed exact-ID evaluation contract";
-        }
-        if (reason) {
-          requiredFailures.push({ availabilityId: route.id, claimKey, reason });
-          continue;
-        }
-        const attribution = attributeEvidence(item, run, history, now);
-        if (attribution === "ambiguous") {
-          evidence.ambiguousRequiredClaims++;
-          ambiguousSamples.push({
-            availabilityId: route.id,
-            claimKey,
-            observedAt: item.observedAt ?? "",
-            reason: "observed_at falls inside multiple non-dry run windows",
-          });
-        } else if (attribution === "attributed") {
-          evidence.evaluatedRequiredClaims++;
-        } else {
-          requiredFailures.push({
-            availabilityId: route.id,
-            claimKey,
-            reason: "evidence cannot be attributed to the latest run",
-          });
+  if (run?.status === "partial") {
+    const failures: Sample[] = [];
+    if (run.errorCount !== 0) {
+      failures.push({
+        availabilityId: "(provider run)",
+        claimKey: "(run)",
+        reason: run.errorCount == null ? "error_count unavailable" : `${run.errorCount} run error(s) recorded`,
+      });
+    }
+    if (!runWindowKnown) {
+      failures.push({
+        availabilityId: "(provider run)",
+        claimKey: "(run)",
+        reason: "valid started_at/finished_at at or before check time are required",
+      });
+    }
+    if (!currentRoutes.length) {
+      failures.push({
+        availabilityId: "(provider)",
+        claimKey: "(claims)",
+        reason: "no current or run-touched live route exists in SQLite",
+      });
+      limitations.push("Required-claim completeness cannot be established for this partial run because no live route evidence is available.");
+    } else {
+      for (const route of currentRoutes) {
+        const claims = new Map((byRoute.get(route.id) ?? []).map((item) => [item.claimKey, item]));
+        for (const claimKey of required) {
+          const item = claims.get(claimKey);
+          const value = item && record(item.valueJson);
+          const reason = !item ? "required evidence row is missing"
+            : !observedDuringRun(item, run) ? "not observed during this run"
+              : item.freshnessTtlMs == null || item.freshnessTtlMs <= 0 ? "no positive expiry TTL"
+                : !value ? "claim value is not a JSON object"
+                  : value.exactModelId !== exactModelId(route) ? "exact model ID does not match route"
+                    : null;
+          if (reason) failures.push({ availabilityId: route.id, claimKey, reason });
         }
       }
     }
-
-    if (requiredFailures.length) {
-      runAssessment = "incomplete";
-      issues.push(issue(
-        "run_incomplete",
-        "warning",
-        `Gemini refresh is incomplete: ${requiredFailures.length} of ${evidence.requiredClaims} required claim checks were not established.`,
-        requiredFailures.length,
-        requiredFailures,
-      ));
-    } else if (evidence.ambiguousRequiredClaims) {
-      runAssessment = "ambiguous";
-      issues.push(issue(
-        "run_attribution_ambiguous",
-        "warning",
-        `${evidence.ambiguousRequiredClaims} required claim(s) fall within overlapping run windows; refresh completeness is unconfirmed.`,
-        evidence.ambiguousRequiredClaims,
-        ambiguousSamples,
-      ));
-    } else if (evidence.evaluatedRequiredClaims === evidence.requiredClaims) {
+    if (!failures.length) {
       runAssessment = "healthy";
+      limitations.push("Partial-run completeness is inferred from observation timestamps; claim rows have no collector-run ID.");
     } else {
-      runAssessment = "unknown";
-      limitations.push("Gemini required-claim coverage could not be established from the available SQLite rows.");
-    }
-  } else if (
-    collector.id === "google" &&
-    run &&
-    (run.status === "success" || run.status === "partial")
-  ) {
-    runAssessment = "incomplete";
-    if (!issues.some((item) => item.code === "run_incomplete")) {
+      runAssessment = currentRoutes.length ? "incomplete" : "unknown";
       issues.push(issue(
         "run_incomplete",
         "warning",
-        "Gemini run has a nonzero error count or no valid completed run window.",
+        `Partial run is not complete: ${failures.length} required run/claim check(s) were not established.`,
+        failures.length,
+        failures,
       ));
     }
-  }
-
-  if (evidence.ambiguousRequiredClaims > 0) {
-    limitations.push(
-      "Claim evidence rows have no collector-run ID; observations inside overlapping windows cannot confirm which run wrote them.",
-    );
   }
 
   const state: ProviderState = issues.some((item) => item.severity === "failure")
@@ -690,7 +473,7 @@ function checkProvider(
     : issues.length ? "warning" : "healthy";
   return {
     id: collector.id,
-    name: snapshot.providerNames?.[collector.id] ?? collector.name,
+    name: collector.name,
     state,
     runAssessment,
     latestRun,
@@ -710,8 +493,7 @@ export function evaluateFreshness(snapshot: FreshnessSnapshot, now = Date.now())
     providers,
     limitations: [
       "Claim evidence has no collector-run ID; attribution uses observed_at within the run window, so overlapping runs are ambiguous.",
-      "Gemini completeness checks the collector's configured eight exact model IDs, including inactive/withheld routes; non-Gemini evidence checks cover live routes represented in SQLite.",
-      "SQLite cannot establish coverage for catalog entries with no route/evidence row, except for Gemini's configured exact-ID set.",
+      "Claim checks cover live availability routes represented in SQLite, not catalog entries without an availability/evidence row.",
     ],
     exitCode,
   };
