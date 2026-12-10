@@ -1,0 +1,11 @@
+[Unit]
+Description=Run FreeAI.today freshness checker every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/15:00
+Persistent=true
+AccuracySec=1s
+Unit=freeai-freshness-check.service
+
+[Install]
+WantedBy=timers.target

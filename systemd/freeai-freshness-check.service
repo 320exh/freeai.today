@@ -1,0 +1,29 @@
+[Unit]
+Description=FreeAI.today read-only collector freshness checker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/freeai
+Environment=FREEAI_DB_PATH=/opt/freeai/data/freeai.db
+LoadCredential=healthchecks:/etc/freeai-freshness/healthchecks.json
+ExecStart=/opt/freeai/freshness-checker/run-collector-freshness-check.sh
+TimeoutStartSec=90s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/opt/freeai/data
+ReadWritePaths=/run/lock
