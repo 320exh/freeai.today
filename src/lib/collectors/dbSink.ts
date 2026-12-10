@@ -44,6 +44,7 @@ import type {
   CollectionMode,
 } from "../types";
 import { invalidateRouteCache } from "../intelligence";
+import { isArchivedGoogleGeminiAliasRoute } from "../gemini-alias-archive";
 
 function j(v: unknown): string | null {
   if (v == null || (Array.isArray(v) && v.length === 0)) return null;
@@ -890,6 +891,39 @@ export class DbCollectorSink implements CollectorSink {
     }
     invalidateRouteCache();
     return true;
+    });
+  }
+
+  /** Deactivate an exact deprecated Google alias without treating it as unavailable. */
+  archiveGeminiAliasRoute(availabilityId: string, reason: string): boolean {
+    return withTransaction(() => {
+      const db = getDb();
+      const existing = db.prepare("SELECT * FROM availability WHERE id = ?").get(availabilityId);
+      if (
+        !existing ||
+        existing.is_active !== 1 ||
+        !isArchivedGoogleGeminiAliasRoute({
+          id: rowText(existing.id),
+          modelId: rowText(existing.model_id),
+          providerId: rowText(existing.provider_id),
+        })
+      ) {
+        return false;
+      }
+
+      db.prepare("UPDATE availability SET is_active = 0 WHERE id = ?").run(availabilityId);
+      this.recordChange({
+        entityType: "availability",
+        entityId: availabilityId,
+        fieldChanged: "archived",
+        oldValue: rowText(existing.status),
+        newValue: "archived",
+        changeSource: "automated",
+        sourceUrl: GEMINI_SOURCE_DEPRECATIONS_URL,
+        notes: reason,
+      });
+      invalidateRouteCache();
+      return true;
     });
   }
 

@@ -11,8 +11,11 @@ import { AccessBadge, BackLink, Caps, ConfidenceBadge, EmptyState, ExternalLink,
 import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
 import { buildSetupSnippet } from "@/lib/setup-snippets";
-import { GEMINI_SOURCE_DEPRECATIONS_ID, GEMINI_SOURCE_DEPRECATIONS_URL } from "@/lib/collectors/gemini";
-import type { Availability, AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
+import {
+  getGeminiAliasArchiveForModel,
+  isArchivedGoogleGeminiAliasRoute,
+} from "@/lib/gemini-alias-archive";
+import type { AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
 import { formatGeminiLifecycle, formatGeminiPricing } from "@/lib/collectors/gemini-evidence";
 
 export const dynamic = "force-dynamic";
@@ -27,59 +30,21 @@ function formatEvidenceDate(value: string): string {
   }).format(timestamp)} UTC`;
 }
 
+function formatEvidenceValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function modelIdFromSegments(segments: string[]): string | null {
   try {
     return segments.map((segment) => decodeURIComponent(segment)).join("/");
   } catch {
     return null;
   }
-}
-
-function getCurrentGeminiFlashAliasNotice(
-  availability: Availability,
-  providerId: string,
-  claimEvidence: AvailabilityClaimEvidence[],
-): { replacementModelId: string; sourceUrl: string } | null {
-  if (
-    providerId !== "google" ||
-    availability.providerId !== "google" ||
-    availability.modelId !== "gemini-2.5-flash"
-  ) {
-    return null;
-  }
-
-  const lifecycle = claimEvidence.find(
-    (observation) =>
-      observation.availabilityId === availability.id &&
-      observation.claimKey === "lifecycle",
-  );
-  if (
-    !lifecycle ||
-    lifecycle.freshness !== "current" ||
-    lifecycle.sourceId !== GEMINI_SOURCE_DEPRECATIONS_ID ||
-    lifecycle.sourceUrl !== GEMINI_SOURCE_DEPRECATIONS_URL
-  ) {
-    return null;
-  }
-
-  const value =
-    lifecycle.value && typeof lifecycle.value === "object" && !Array.isArray(lifecycle.value)
-      ? (lifecycle.value as Record<string, unknown>)
-      : null;
-  if (
-    !value ||
-    value.exactModelId !== availability.modelId ||
-    value.status !== "deprecated_alias" ||
-    typeof value.replacementModelId !== "string" ||
-    !value.replacementModelId.trim()
-  ) {
-    return null;
-  }
-
-  return {
-    replacementModelId: value.replacementModelId.trim(),
-    sourceUrl: lifecycle.sourceUrl,
-  };
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string[] }> }): Promise<Metadata> {
@@ -89,7 +54,10 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   const m = getModelView(id);
   if (!m) return { title: "Model not found", robots: { index: false, follow: false } };
   const title = `Free access to ${m.name}`;
-  const description = m.routes.length > 0
+  const archivedAlias = getGeminiAliasArchiveForModel(m.id, m.providerId);
+  const description = archivedAlias
+    ? archivedAlias.explanation
+    : m.routes.length > 0
     ? `${m.name} has ${m.freeRouteCount} tracked free route(s) across ${m.routes.length} provider(s). Best-route freshness: ${FRESHNESS_LABELS[m.bestFreshness]}.`
     : `No free routes are currently tracked for ${m.name}.`;
   return {
@@ -115,15 +83,14 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
   const providers = getAllProviders();
   const providerMap = new Map(providers.map((p) => [p.id, p]));
   const crossProvider = getCrossProviderRoutes(id);
+  const archivedAlias = getGeminiAliasArchiveForModel(m.id, m.providerId);
+  const archivedAliasRoute = archivedAlias
+    ? m.archivedRoutes.find((route) => isArchivedGoogleGeminiAliasRoute(route.availability))
+    : undefined;
   // Enriched per-route intelligence (quality score + evidence-based explanation).
   const routeMap = new Map(buildFreeAccessRoutes().map((r) => [r.routeId, r]));
-  const geminiAliasNotice = m.routes
-    .map(({ availability, provider, claimEvidence }) =>
-      getCurrentGeminiFlashAliasNotice(availability, provider.id, claimEvidence),
-    )
-    .find((notice) => notice !== null) ?? null;
 
-  const historyRoutes = [...m.routes, ...m.withheldRoutes];
+  const historyRoutes = [...m.routes, ...m.archivedRoutes, ...m.withheldRoutes];
   const verificationHistory = historyRoutes.flatMap((r) => getVerificationHistory(r.availability.id));
 
   return (
@@ -154,7 +121,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                 {providerMap.get(m.providerId)?.name ?? m.providerId}
               </Link>
             </div>
-            {m.description && <p className="lede">{m.description}</p>}
+            {!archivedAlias && m.description && <p className="lede">{m.description}</p>}
             <Caps
               className="!text-[12.5px]"
               coding={m.codingCapability}
@@ -188,41 +155,98 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
               </div>
             )}
           </div>
-          <aside className="sheet px-4 py-2 ruled self-start" aria-label="Availability summary">
-            <KV label="Best status">
-              <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                <StatusPill
-                  status={m.bestStatus ?? "unknown"}
-                  providerId={m.routes[0]?.availability.providerId}
+          {archivedAlias ? (
+            <aside className="sheet px-4 py-4 flex flex-col gap-3 self-start" aria-label="Archived Google route summary">
+              <Signal tone="warn" strong>Archived — deprecated API alias</Signal>
+              <p className="text-[12.5px] text-[var(--fg-dim)]">
+                Google routes API requests to {archivedAlias.replacementName}{" "}
+                (<span className="mono">{archivedAlias.replacementModelId}</span>).
+              </p>
+            </aside>
+          ) : (
+            <aside className="sheet px-4 py-2 ruled self-start" aria-label="Availability summary">
+              <KV label="Best status">
+                <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                  <StatusPill
+                    status={m.bestStatus ?? "unknown"}
+                    providerId={m.routes[0]?.availability.providerId}
+                    dataOrigin={m.routes[0]?.availability.dataOrigin}
+                    collectionMode={m.routes[0]?.availability.collectionMode}
+                    freshness={m.routes[0]?.freshness}
+                  />
+                </span>
+              </KV>
+              <KV label="Confidence">
+                <ConfidenceBadge
+                  conf={m.bestConfidence}
                   dataOrigin={m.routes[0]?.availability.dataOrigin}
-                  collectionMode={m.routes[0]?.availability.collectionMode}
                   freshness={m.routes[0]?.freshness}
                 />
-                {geminiAliasNotice && (
-                  <Signal tone="warn" strong>
-                    Deprecated API alias — Google routes requests to {geminiAliasNotice.replacementModelId}
-                  </Signal>
-                )}
-              </span>
-            </KV>
-            <KV label="Confidence">
-              <ConfidenceBadge
-                conf={m.bestConfidence}
-                dataOrigin={m.routes[0]?.availability.dataOrigin}
-                freshness={m.routes[0]?.freshness}
-              />
-            </KV>
-            <KV label="Free routes"><span className="num text-[18px] font-medium">{m.freeRouteCount}</span></KV>
-            <KV label="Harnesses"><span className="num text-[18px] font-medium">{m.harnessCount}</span></KV>
-            <div className="py-2 text-[11.5px] text-[var(--fg-mute)] num">Last verified {daysAgo(m.routes[0]?.availability.lastVerifiedAt)}</div>
-          </aside>
+              </KV>
+              <KV label="Free routes"><span className="num text-[18px] font-medium">{m.freeRouteCount}</span></KV>
+              <KV label="Harnesses"><span className="num text-[18px] font-medium">{m.harnessCount}</span></KV>
+              <div className="py-2 text-[11.5px] text-[var(--fg-mute)] num">Last verified {daysAgo(m.routes[0]?.availability.lastVerifiedAt)}</div>
+            </aside>
+          )}
         </header>
       </div>
 
       <section className="flex flex-col gap-3">
-        <SectionHead title="Where can I use this for free?" count={m.routes.length} />
+        {archivedAlias ? (
+          <>
+            <SectionHead
+              title={m.routes.length > 0 ? "Other current free routes" : "Archived Google API alias"}
+              count={m.routes.length || 1}
+            />
+            <div className="sheet p-4 flex flex-col gap-3">
+              <Signal tone="warn" strong>Archived — deprecated API alias</Signal>
+              <p className="text-[13px] text-[var(--fg-dim)] leading-relaxed">
+                {archivedAlias.explanation}
+              </p>
+              {archivedAlias.replacementLinkIsExternal ? (
+                <ExternalLink href={archivedAlias.replacementHref}>
+                  {archivedAlias.replacementLinkText}
+                </ExternalLink>
+              ) : (
+                <Link href={archivedAlias.replacementHref} className="link w-fit">
+                  {archivedAlias.replacementLinkText}
+                </Link>
+              )}
+              {archivedAliasRoute && archivedAliasRoute.claimEvidence.length > 0 && (
+                <div className="border-t border-dashed border-[var(--border)] pt-3">
+                  <h2 className="eyebrow mb-2">Preserved Google source evidence</h2>
+                  <ul className="flex flex-col gap-2 text-[12px]">
+                    {archivedAliasRoute.claimEvidence.map((observation) => (
+                      <li key={observation.claimKey} className="flex flex-col gap-0.5">
+                        <span className="font-medium">
+                          {observation.claimKey.replaceAll("_", " ")} · {observation.freshness}
+                        </span>
+                        <code className="mono break-all text-[var(--fg-dim)]">
+                          {formatEvidenceValue(observation.value)}
+                        </code>
+                        <a
+                          href={observation.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="link break-all"
+                        >
+                          {observation.sourceTitle ?? observation.sourceUrl}
+                        </a>
+                        <span className="text-[var(--fg-mute)]">
+                          Observed {formatEvidenceDate(observation.observedAt)} · Expires {formatEvidenceDate(observation.expiresAt)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <SectionHead title="Where can I use this for free?" count={m.routes.length} />
+        )}
         {m.routes.length === 0 ? (
-          <EmptyState>No currently-free routes tracked for this model.</EmptyState>
+          archivedAlias ? null : <EmptyState>No currently-free routes tracked for this model.</EmptyState>
         ) : (
           <ol className="sheet ruled overflow-hidden">
             {m.routes.map(({ availability: a, provider: p, freshness, sources, claimEvidence }) => {
@@ -231,7 +255,6 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                 a.inputPricePerMillion,
                 a.outputPricePerMillion,
               );
-              const routeGeminiAliasNotice = getCurrentGeminiFlashAliasNotice(a, p.id, claimEvidence);
               const sambaNovaClaimLabels = [
                 ["catalog_listing", "Account-scoped catalog listing"],
                 ["free_plan_inclusion", "Published Free Tier inclusion and limits"],
@@ -290,30 +313,6 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       </div>
                     )}
                   </div>
-
-                  {routeGeminiAliasNotice && (
-                    <div
-                      className="notice ml-[19px] flex flex-col gap-1 text-[12.5px]"
-                      data-tone="warn"
-                      role="note"
-                      aria-label="Google Gemini deprecation notice"
-                    >
-                      <p>
-                        Google says the original model is no longer selectable in AI Studio. API
-                        requests using <span className="mono">{a.modelId}</span> are automatically
-                        routed to <span className="mono">{routeGeminiAliasNotice.replacementModelId}</span>
-                        {" "}at the replacement model&apos;s rates.
-                      </p>
-                      <a
-                        href={routeGeminiAliasNotice.sourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="link w-fit"
-                      >
-                        Google&apos;s deprecation notice
-                      </a>
-                    </div>
-                  )}
 
                   <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 pl-[19px] pt-3 border-t border-dashed border-[var(--border)]">
                     <Field

@@ -86,8 +86,26 @@ for (const fixture of FIXTURES) {
 test("Gemini 2.5 Flash keeps its uptime-monitor title in the initial HTML", async ({ page }) => {
   const response = await page.goto("/models/gemini-2.5-flash");
   expect(response?.status()).toBe(200);
-  expect(await response?.text()).toContain("Free access to Gemini 2.5 Flash");
+  const html = await response?.text();
+  expect(html).toContain("Free access to Gemini 2.5 Flash");
+  expect(html).toContain("Archived — deprecated API alias");
+  expect(html).toContain('href="/models/gemini-3.5-flash-lite"');
   await expect(page).toHaveTitle(/Free access to Gemini 2\.5 Flash/);
+  await expect(page.getByText("Archived — deprecated API alias").first()).toBeVisible();
+
+  const replacementResponse = await page.goto("/models/gemini-3.5-flash-lite");
+  expect(replacementResponse?.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1, name: "Gemini 3.5 Flash-Lite" })).toBeVisible();
+});
+
+test("Gemini 2.5 Pro stays directly reachable with its official replacement guidance", async ({ page }) => {
+  const response = await page.goto("/models/gemini-2.5-pro");
+  expect(response?.status()).toBe(200);
+  const html = await response?.text();
+  expect(html).toContain("Free access to Gemini 2.5 Pro");
+  expect(html).toContain("Archived — deprecated API alias");
+  expect(html).toContain('href="https://aistudio.google.com/docs/deprecations"');
+  await expect(page.getByText("Archived — deprecated API alias").first()).toBeVisible();
 });
 
 test("unknown model IDs still return 404", async ({ page }) => {

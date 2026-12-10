@@ -12,6 +12,7 @@ import {
   type ModelView,
 } from "./queries";
 import { getDb } from "./db";
+import { isArchivedGoogleGeminiAliasRoute } from "./gemini-alias-archive";
 import type {
   Availability,
   Model,
@@ -151,7 +152,7 @@ export function buildFreeAccessRoutes(force = false): FreeAccessRoute[] {
     const m = g.modelMap.get(modelId);
     if (!m) continue;
     for (const a of avails) {
-      if (!isFreeAccessLocal(a)) continue;
+      if (!isFreeAccessLocal(a) || isArchivedGoogleGeminiAliasRoute(a)) continue;
       const p = g.providerMap.get(a.providerId);
       if (!p) continue;
       const sources = g.sourcesByAvail.get(a.id) ?? [];
