@@ -24,6 +24,15 @@ function seedModelDetailFixtures(): void {
   const db = getDb();
   const observedAt = new Date(Date.now() - 60_000).toISOString();
   const freshnessTtlMs = 6 * 60 * 60 * 1000;
+  db.prepare(`
+    INSERT OR IGNORE INTO availability
+      (id, model_id, provider_id, access_type, status, is_active, source_url, source_title,
+       source_type, last_verified_at, verification_method, verification_confidence,
+       data_origin, collection_mode)
+    VALUES ('gemini-2.5-pro__google', 'gemini-2.5-pro', 'google', 'free_tier', 'available', 1,
+      'https://ai.google.dev/gemini-api/docs/deprecations', 'Google Gemini API — Deprecations',
+      'official_docs', ?, 'e2e_fixture', 'likely', 'seed', 'seed')
+  `).run(observedAt);
   const sourceId = "src-openrouter-model-detail-e2e";
   const sourceUrl = "https://openrouter.ai/api/v1/models";
   const sourceTitle = "OpenRouter Models API fixture";

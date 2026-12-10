@@ -54,10 +54,6 @@ import {
 } from "./sambanova";
 import { DbCollectorSink } from "./dbSink";
 import type { FetchLike, FetchOptions } from "./openrouter";
-import {
-  getGeminiAliasArchiveForModel,
-  isArchivedGoogleGeminiAliasRoute,
-} from "../gemini-alias-archive";
 
 const PREFIX = `${OPENROUTER_PROVIDER_ID}__`;
 const SUFFIX = `__${OPENROUTER_PROVIDER_ID}`;
@@ -742,9 +738,7 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     }
   }
 
-  const freeModels = normalized.filter(
-    (n) => n.isFree && !isArchivedGoogleGeminiAliasRoute(n.availability!),
-  );
+  const freeModels = normalized.filter((n) => n.isFree);
   report.freeModels = freeModels.length;
 
   const newFreeAvailIds = new Set(freeModels.map((n) => n.availability!.id));
@@ -752,32 +746,12 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
   const db = getDb();
   const currentActive = db
     .prepare(
-      `SELECT id, model_id, provider_id FROM availability
+      `SELECT id FROM availability
         WHERE provider_id = ? AND is_active = 1
           AND (data_origin = 'live_collector' OR model_id IN (${GEMINI_EVIDENCE_MODEL_IDS.map(() => "?").join(",")}))`,
     )
     .all(GEMINI_PROVIDER_ID, ...GEMINI_EVIDENCE_MODEL_IDS)
-    .flatMap((row) =>
-      typeof row.id === "string"
-        ? [{
-            id: row.id,
-            modelId: typeof row.model_id === "string" ? row.model_id : "",
-            providerId: typeof row.provider_id === "string" ? row.provider_id : "",
-          }]
-        : [],
-    );
-
-  const archivedAliases = currentActive.filter(isArchivedGoogleGeminiAliasRoute);
-  if (!dryRun) {
-    for (const route of archivedAliases) {
-      const archive = getGeminiAliasArchiveForModel(route.modelId, route.providerId);
-      if (!archive) continue;
-      sink.archiveGeminiAliasRoute(
-        route.id,
-        archive.explanation,
-      );
-    }
-  }
+    .flatMap((row) => typeof row.id === "string" ? [row.id] : []);
 
   // Gemini sources are created up-front so every imported route links to both
   // exact-ID observations and the official lifecycle/pricing documentation.
@@ -787,10 +761,9 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   if (!dryRun && officialEvidence) {
     for (const n of normalized) {
-      const archivedAlias = !!n.availability && isArchivedGoogleGeminiAliasRoute(n.availability);
       if (
         !GEMINI_EVIDENCE_MODEL_IDS.includes(n.model.id as (typeof GEMINI_EVIDENCE_MODEL_IDS)[number]) ||
-        (n.isFree && !archivedAlias)
+        n.isFree
       ) {
         continue;
       }
@@ -888,10 +861,8 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
     }
   }
 
-  for (const currentRoute of currentActive) {
-    const currentId = currentRoute.id;
+  for (const currentId of currentActive) {
     if (newFreeAvailIds.has(currentId)) continue;
-    if (isArchivedGoogleGeminiAliasRoute(currentRoute)) continue;
     const extId = externalIdFromGeminiAvailId(currentId);
     const evidence = officialEvidence?.evidenceByModelId.get(extId);
     const claimObservations = evidence

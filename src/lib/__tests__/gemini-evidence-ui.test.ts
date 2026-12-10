@@ -79,6 +79,14 @@ const catalog = [
     version: "2.5",
   },
   {
+    name: "models/gemini-2.5-pro",
+    displayName: "Gemini 2.5 Pro",
+    inputTokenLimit: 1_000_000,
+    outputTokenLimit: 65_536,
+    supportedGenerationMethods: ["generateContent"],
+    version: "2.5",
+  },
+  {
     name: "models/gemini-2.5-flash-lite",
     displayName: "Gemini 2.5 Flash-Lite",
     inputTokenLimit: 1_000_000,
@@ -225,40 +233,60 @@ describe("Gemini evidence on model pages", () => {
       });
   });
 
-  it("archives only the exact Google aliases across active listings, suggestions, recommendations, and APIs", async () => {
-    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
-
+  it("keeps active exact Google aliases out of public discovery before and after a collector refresh", async () => {
     const archivedIds = ["gemini-2.5-flash__google", "gemini-2.5-pro__google"];
-    const activeGoogleRoutes = getAvailability({ providerId: "google", activeOnly: true });
-    for (const availabilityId of archivedIds) {
-      expect(activeGoogleRoutes.some((route) => route.id === availabilityId)).toBe(false);
-      expect(queryModels({}).some((model) => model.id === availabilityId.replace("__google", ""))).toBe(false);
-      expect(getModelViews().some((model) => model.id === availabilityId.replace("__google", ""))).toBe(false);
-      expect(getFreeModels().some((model) => model.id === availabilityId.replace("__google", ""))).toBe(false);
-      expect(getQuickSearchIndex().some((entry) => entry.id === availabilityId.replace("__google", ""))).toBe(false);
-    }
-    expect(activeGoogleRoutes.some((route) => route.id === "gemini-2.5-flash-lite__google")).toBe(true);
-    expect(getModelView("gemini-2.5-flash-lite")?.freeRouteCount).toBeGreaterThan(0);
-    expect(buildFreeAccessRoutes().some((route) => archivedIds.includes(route.routeId))).toBe(false);
-    expect(recommendFreeAccess({ priority: "general", limit: 200 }).some(
-      (route) => archivedIds.includes(route.routeId),
-    )).toBe(false);
+    const assertPublicDiscovery = async () => {
+      const activeGoogleRoutes = getAvailability({ providerId: "google", activeOnly: true });
+      for (const availabilityId of archivedIds) {
+        const modelId = availabilityId.replace("__google", "");
+        expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
+          .toEqual({ is_active: 1 });
+        expect(activeGoogleRoutes.some((route) => route.id === availabilityId)).toBe(false);
+        expect(queryModels({}).some((model) => model.id === modelId)).toBe(false);
+        expect(getModelViews().some((model) => model.id === modelId)).toBe(false);
+        expect(getFreeModels().some((model) => model.id === modelId)).toBe(false);
+        expect(getQuickSearchIndex().some((entry) => entry.id === modelId)).toBe(false);
+      }
+      expect(activeGoogleRoutes.some((route) => route.id === "gemini-2.5-flash-lite__google")).toBe(true);
+      expect(queryModels({}).some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getFreeModels().some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getQuickSearchIndex().some((entry) => entry.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getModelView("gemini-2.5-flash-lite")?.freeRouteCount).toBeGreaterThan(0);
+      expect(buildFreeAccessRoutes().some((route) => archivedIds.includes(route.routeId))).toBe(false);
+      expect(recommendFreeAccess({ priority: "general", limit: 200 }).some(
+        (route) => archivedIds.includes(route.routeId),
+      )).toBe(false);
 
-    const apiResponse = await getFreeModelsApi(new Request("https://freeai.today/api/models/free?limit=200"));
-    expect(apiResponse.status).toBe(200);
-    const apiPayload = await apiResponse.json() as { models: { id: string }[]; count: number };
-    expect(apiPayload.models.some((model) => archivedIds.some((id) => id.startsWith(`${model.id}__`)))).toBe(false);
-    expect(apiPayload.count).toBe(getFreeModels().length);
-    expect(getDashboardStats().totalFreeModels).toBe(getFreeModels().length);
+      const apiResponse = await getFreeModelsApi(new Request("https://freeai.today/api/models/free?limit=200"));
+      expect(apiResponse.status).toBe(200);
+      const apiPayload = await apiResponse.json() as { models: { id: string }[]; count: number };
+      expect(apiPayload.models.some((model) => archivedIds.some((id) => id.startsWith(`${model.id}__`)))).toBe(false);
+      expect(apiPayload.models.some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(apiPayload.count).toBe(getFreeModels().length);
+      expect(getDashboardStats().totalFreeModels).toBe(getFreeModels().length);
+    };
 
+    const firstRunAt = new Date(Date.now() - 60_000);
+    await runGeminiCollector({ apiKey: "mock-key", now: firstRunAt, fetchImpl });
+    await assertPublicDiscovery();
+
+    const refreshedAt = new Date();
+    await runGeminiCollector({ apiKey: "mock-key", now: refreshedAt, fetchImpl });
     for (const availabilityId of archivedIds) {
-      expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
-        .toEqual({ is_active: 0 });
+      expect(getDb().prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+      ).get(availabilityId)).toEqual({ observed_at: refreshedAt.toISOString() });
     }
+    await assertPublicDiscovery();
   });
 
   it("keeps the direct Flash and Pro detail pages prominent, linked, and backed by preserved evidence", async () => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+
+    for (const availabilityId of ["gemini-2.5-flash__google", "gemini-2.5-pro__google"]) {
+      expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
+        .toEqual({ is_active: 1 });
+    }
 
     const flashDetail = await renderModelDetail("gemini-2.5-flash");
     const flashMetadata = await generateModelMetadata({
@@ -281,7 +309,7 @@ describe("Gemini evidence on model pages", () => {
     expect(proDetail).toContain("automatically routes Gemini 2.5 Pro API requests");
     expect(proDetail).toContain("gemini-3.8-flash");
     expect(proDetail).toContain('href="https://aistudio.google.com/docs/deprecations"');
-    expect(proMetadata.title).toContain("gemini-2.5-pro");
+    expect(proMetadata.title).toBe("Free access to Gemini 2.5 Pro");
   });
 
   it("keeps the archive label when the preserved exact-ID lifecycle observation expires or changes", async () => {
