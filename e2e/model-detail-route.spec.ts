@@ -83,6 +83,13 @@ for (const fixture of FIXTURES) {
   });
 }
 
+test("Gemini 2.5 Flash keeps its uptime-monitor title in the initial HTML", async ({ page }) => {
+  const response = await page.goto("/models/gemini-2.5-flash");
+  expect(response?.status()).toBe(200);
+  expect(await response?.text()).toContain("Free access to Gemini 2.5 Flash");
+  await expect(page).toHaveTitle(/Free access to Gemini 2\.5 Flash/);
+});
+
 test("unknown model IDs still return 404", async ({ page }) => {
   for (const path of ["/models/unknown-model-detail-fixture", "/models/unknown/provider/model"]) {
     const response = await page.goto(path);

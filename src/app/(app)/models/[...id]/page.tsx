@@ -11,7 +11,8 @@ import { AccessBadge, BackLink, Caps, ConfidenceBadge, EmptyState, ExternalLink,
 import { SetupSnippet } from "@/components/SetupSnippet";
 import { formatQuota, daysAgo, ACCESS_WHY, PAYMENT_LABELS, ACCESS_SHORT, FRESHNESS_LABELS } from "@/lib/format";
 import { buildSetupSnippet } from "@/lib/setup-snippets";
-import type { AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
+import { GEMINI_SOURCE_DEPRECATIONS_ID, GEMINI_SOURCE_DEPRECATIONS_URL } from "@/lib/collectors/gemini";
+import type { Availability, AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
 import { formatGeminiLifecycle, formatGeminiPricing } from "@/lib/collectors/gemini-evidence";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,53 @@ function modelIdFromSegments(segments: string[]): string | null {
   } catch {
     return null;
   }
+}
+
+function getCurrentGeminiFlashAliasNotice(
+  availability: Availability,
+  providerId: string,
+  claimEvidence: AvailabilityClaimEvidence[],
+): { replacementModelId: string; sourceUrl: string } | null {
+  if (
+    providerId !== "google" ||
+    availability.providerId !== "google" ||
+    availability.modelId !== "gemini-2.5-flash"
+  ) {
+    return null;
+  }
+
+  const lifecycle = claimEvidence.find(
+    (observation) =>
+      observation.availabilityId === availability.id &&
+      observation.claimKey === "lifecycle",
+  );
+  if (
+    !lifecycle ||
+    lifecycle.freshness !== "current" ||
+    lifecycle.sourceId !== GEMINI_SOURCE_DEPRECATIONS_ID ||
+    lifecycle.sourceUrl !== GEMINI_SOURCE_DEPRECATIONS_URL
+  ) {
+    return null;
+  }
+
+  const value =
+    lifecycle.value && typeof lifecycle.value === "object" && !Array.isArray(lifecycle.value)
+      ? (lifecycle.value as Record<string, unknown>)
+      : null;
+  if (
+    !value ||
+    value.exactModelId !== availability.modelId ||
+    value.status !== "deprecated_alias" ||
+    typeof value.replacementModelId !== "string" ||
+    !value.replacementModelId.trim()
+  ) {
+    return null;
+  }
+
+  return {
+    replacementModelId: value.replacementModelId.trim(),
+    sourceUrl: lifecycle.sourceUrl,
+  };
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string[] }> }): Promise<Metadata> {
@@ -69,6 +117,11 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
   const crossProvider = getCrossProviderRoutes(id);
   // Enriched per-route intelligence (quality score + evidence-based explanation).
   const routeMap = new Map(buildFreeAccessRoutes().map((r) => [r.routeId, r]));
+  const geminiAliasNotice = m.routes
+    .map(({ availability, provider, claimEvidence }) =>
+      getCurrentGeminiFlashAliasNotice(availability, provider.id, claimEvidence),
+    )
+    .find((notice) => notice !== null) ?? null;
 
   const historyRoutes = [...m.routes, ...m.withheldRoutes];
   const verificationHistory = historyRoutes.flatMap((r) => getVerificationHistory(r.availability.id));
@@ -137,13 +190,20 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           </div>
           <aside className="sheet px-4 py-2 ruled self-start" aria-label="Availability summary">
             <KV label="Best status">
-              <StatusPill
-                status={m.bestStatus ?? "unknown"}
-                providerId={m.routes[0]?.availability.providerId}
-                dataOrigin={m.routes[0]?.availability.dataOrigin}
-                collectionMode={m.routes[0]?.availability.collectionMode}
-                freshness={m.routes[0]?.freshness}
-              />
+              <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                <StatusPill
+                  status={m.bestStatus ?? "unknown"}
+                  providerId={m.routes[0]?.availability.providerId}
+                  dataOrigin={m.routes[0]?.availability.dataOrigin}
+                  collectionMode={m.routes[0]?.availability.collectionMode}
+                  freshness={m.routes[0]?.freshness}
+                />
+                {geminiAliasNotice && (
+                  <Signal tone="warn" strong>
+                    Deprecated API alias — Google routes requests to {geminiAliasNotice.replacementModelId}
+                  </Signal>
+                )}
+              </span>
             </KV>
             <KV label="Confidence">
               <ConfidenceBadge
@@ -171,6 +231,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                 a.inputPricePerMillion,
                 a.outputPricePerMillion,
               );
+              const routeGeminiAliasNotice = getCurrentGeminiFlashAliasNotice(a, p.id, claimEvidence);
               const sambaNovaClaimLabels = [
                 ["catalog_listing", "Account-scoped catalog listing"],
                 ["free_plan_inclusion", "Published Free Tier inclusion and limits"],
@@ -229,6 +290,30 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       </div>
                     )}
                   </div>
+
+                  {routeGeminiAliasNotice && (
+                    <div
+                      className="notice ml-[19px] flex flex-col gap-1 text-[12.5px]"
+                      data-tone="warn"
+                      role="note"
+                      aria-label="Google Gemini deprecation notice"
+                    >
+                      <p>
+                        Google says the original model is no longer selectable in AI Studio. API
+                        requests using <span className="mono">{a.modelId}</span> are automatically
+                        routed to <span className="mono">{routeGeminiAliasNotice.replacementModelId}</span>
+                        {" "}at the replacement model&apos;s rates.
+                      </p>
+                      <a
+                        href={routeGeminiAliasNotice.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="link w-fit"
+                      >
+                        Google&apos;s deprecation notice
+                      </a>
+                    </div>
+                  )}
 
                   <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 pl-[19px] pt-3 border-t border-dashed border-[var(--border)]">
                     <Field
