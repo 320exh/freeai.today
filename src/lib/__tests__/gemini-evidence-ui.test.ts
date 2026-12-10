@@ -4,8 +4,19 @@ import type { FetchLike } from "@/lib/collectors/openrouter";
 import { GEMINI_CLAIM_TTL_MS, GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
 import { runGeminiCollector } from "@/lib/collectors/run";
 import { getDb, resetDb } from "@/lib/db";
-import { getLatestCollectorFreshnessRuns, getModelView, queryModels } from "@/lib/queries";
+import {
+  getAvailability,
+  getDashboardStats,
+  getFreeModels,
+  getLatestCollectorFreshnessRuns,
+  getModelView,
+  getModelViews,
+  getQuickSearchIndex,
+  queryModels,
+} from "@/lib/queries";
 import { getCollectorHealthStatuses } from "@/lib/collector-health";
+import { buildFreeAccessRoutes, recommendFreeAccess } from "@/lib/intelligence";
+import { GET as getFreeModelsApi } from "@/app/api/models/free/route";
 import { DataBanner } from "@/components/DataBanner";
 import ModelsPage from "@/app/(app)/models/page";
 import ModelPage, { generateMetadata as generateModelMetadata } from "@/app/(app)/models/[...id]/page";
@@ -62,6 +73,14 @@ const catalog = [
   {
     name: "models/gemini-2.5-flash",
     displayName: "Gemini 2.5 Flash",
+    inputTokenLimit: 1_000_000,
+    outputTokenLimit: 65_536,
+    supportedGenerationMethods: ["generateContent"],
+    version: "2.5",
+  },
+  {
+    name: "models/gemini-2.5-pro",
+    displayName: "Gemini 2.5 Pro",
     inputTokenLimit: 1_000_000,
     outputTokenLimit: 65_536,
     supportedGenerationMethods: ["generateContent"],
@@ -214,64 +233,86 @@ describe("Gemini evidence on model pages", () => {
       });
   });
 
-  it("shows the current exact-route Gemini 2.5 Flash alias notice without changing the page title or route data", async () => {
-    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+  it("keeps active exact Google aliases out of public discovery before and after a collector refresh", async () => {
+    const archivedIds = ["gemini-2.5-flash__google", "gemini-2.5-pro__google"];
+    const assertPublicDiscovery = async () => {
+      const activeGoogleRoutes = getAvailability({ providerId: "google", activeOnly: true });
+      for (const availabilityId of archivedIds) {
+        const modelId = availabilityId.replace("__google", "");
+        expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
+          .toEqual({ is_active: 1 });
+        expect(activeGoogleRoutes.some((route) => route.id === availabilityId)).toBe(false);
+        expect(queryModels({}).some((model) => model.id === modelId)).toBe(false);
+        expect(getModelViews().some((model) => model.id === modelId)).toBe(false);
+        expect(getFreeModels().some((model) => model.id === modelId)).toBe(false);
+        expect(getQuickSearchIndex().some((entry) => entry.id === modelId)).toBe(false);
+      }
+      expect(activeGoogleRoutes.some((route) => route.id === "gemini-2.5-flash-lite__google")).toBe(true);
+      expect(queryModels({}).some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getFreeModels().some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getQuickSearchIndex().some((entry) => entry.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(getModelView("gemini-2.5-flash-lite")?.freeRouteCount).toBeGreaterThan(0);
+      expect(buildFreeAccessRoutes().some((route) => archivedIds.includes(route.routeId))).toBe(false);
+      expect(recommendFreeAccess({ priority: "general", limit: 200 }).some(
+        (route) => archivedIds.includes(route.routeId),
+      )).toBe(false);
 
-    const availabilityId = "gemini-2.5-flash__google";
-    const route = getModelView("gemini-2.5-flash")?.routes.find(
-      (item) => item.availability.id === availabilityId,
-    );
-    expect(route?.claimEvidence.find((claim) => claim.claimKey === "lifecycle")).toMatchObject({
-      availabilityId,
-      freshness: "current",
-      value: {
-        exactModelId: "gemini-2.5-flash",
-        status: "deprecated_alias",
-        replacementModelId: "gemini-3.5-flash-lite",
-      },
-    });
-    expect(route?.availability).toMatchObject({
-      modelId: "gemini-2.5-flash",
-      providerId: "google",
-      status: "available",
-      verificationConfidence: "likely",
-      inputPricePerMillion: 0,
-      outputPricePerMillion: 0,
-    });
+      const apiResponse = await getFreeModelsApi(new Request("https://freeai.today/api/models/free?limit=200"));
+      expect(apiResponse.status).toBe(200);
+      const apiPayload = await apiResponse.json() as { models: { id: string }[]; count: number };
+      expect(apiPayload.models.some((model) => archivedIds.some((id) => id.startsWith(`${model.id}__`)))).toBe(false);
+      expect(apiPayload.models.some((model) => model.id === "gemini-2.5-flash-lite")).toBe(true);
+      expect(apiPayload.count).toBe(getFreeModels().length);
+      expect(getDashboardStats().totalFreeModels).toBe(getFreeModels().length);
+    };
 
-    const verificationHistoryBefore = getDb().prepare(
-      "SELECT * FROM verification_history WHERE availability_id = ? ORDER BY rowid",
-    ).all(availabilityId);
-    const changeHistoryBefore = getDb().prepare(
-      "SELECT * FROM change_history WHERE entity_type = 'availability' AND entity_id = ? ORDER BY rowid",
-    ).all(availabilityId);
-    const detail = await renderModelDetail("gemini-2.5-flash");
-    const metadata = await generateModelMetadata({
-      params: Promise.resolve({ id: ["gemini-2.5-flash"] }),
-    });
+    const firstRunAt = new Date(Date.now() - 60_000);
+    await runGeminiCollector({ apiKey: "mock-key", now: firstRunAt, fetchImpl });
+    await assertPublicDiscovery();
 
-    expect(detail).toContain(
-      "Deprecated API alias — Google routes requests to gemini-3.5-flash-lite",
-    );
-    expect(detail).toContain("original model is no longer selectable in AI Studio");
-    expect(detail).toContain("automatically routed");
-    expect(detail).toContain("at the replacement model&#x27;s rates");
-    expect(detail).toContain('href="https://aistudio.google.com/docs/deprecations"');
-    expect(detail).toContain("Google&#x27;s deprecation notice");
-    expect(detail).toContain("Listed");
-    expect(detail).toContain("Likely");
-    expect(detail).toContain("Free $0");
-    expect(metadata.title).toBe("Free access to Gemini 2.5 Flash");
-
-    expect(getDb().prepare(
-      "SELECT * FROM verification_history WHERE availability_id = ? ORDER BY rowid",
-    ).all(availabilityId)).toEqual(verificationHistoryBefore);
-    expect(getDb().prepare(
-      "SELECT * FROM change_history WHERE entity_type = 'availability' AND entity_id = ? ORDER BY rowid",
-    ).all(availabilityId)).toEqual(changeHistoryBefore);
+    const refreshedAt = new Date();
+    await runGeminiCollector({ apiKey: "mock-key", now: refreshedAt, fetchImpl });
+    for (const availabilityId of archivedIds) {
+      expect(getDb().prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+      ).get(availabilityId)).toEqual({ observed_at: refreshedAt.toISOString() });
+    }
+    await assertPublicDiscovery();
   });
 
-  it("hides the prominent Gemini 2.5 Flash alias notice when its exact-route lifecycle evidence expires", async () => {
+  it("keeps the direct Flash and Pro detail pages prominent, linked, and backed by preserved evidence", async () => {
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+
+    for (const availabilityId of ["gemini-2.5-flash__google", "gemini-2.5-pro__google"]) {
+      expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
+        .toEqual({ is_active: 1 });
+    }
+
+    const flashDetail = await renderModelDetail("gemini-2.5-flash");
+    const flashMetadata = await generateModelMetadata({
+      params: Promise.resolve({ id: ["gemini-2.5-flash"] }),
+    });
+    expect(flashDetail).toContain("Archived — deprecated API alias");
+    expect(flashDetail).toContain("automatically routes Gemini 2.5 Flash API requests");
+    expect(flashDetail).toContain("at the same rates");
+    expect(flashDetail).toContain('href="/models/gemini-3.5-flash-lite"');
+    expect(flashDetail).toContain("gemini-3.5-flash-lite");
+    expect(flashDetail).toContain("deprecated_alias");
+    expect(flashDetail).toContain("Google Gemini API — Deprecations");
+    expect(flashMetadata.title).toBe("Free access to Gemini 2.5 Flash");
+
+    const proDetail = await renderModelDetail("gemini-2.5-pro");
+    const proMetadata = await generateModelMetadata({
+      params: Promise.resolve({ id: ["gemini-2.5-pro"] }),
+    });
+    expect(proDetail).toContain("Archived — deprecated API alias");
+    expect(proDetail).toContain("automatically routes Gemini 2.5 Pro API requests");
+    expect(proDetail).toContain("gemini-3.8-flash");
+    expect(proDetail).toContain('href="https://aistudio.google.com/docs/deprecations"');
+    expect(proMetadata.title).toBe("Free access to Gemini 2.5 Pro");
+  });
+
+  it("keeps the archive label when the preserved exact-ID lifecycle observation expires or changes", async () => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
 
     const availabilityId = "gemini-2.5-flash__google";
@@ -279,39 +320,6 @@ describe("Gemini evidence on model pages", () => {
     getDb().prepare(
       "UPDATE availability_claim_evidence SET observed_at = ? WHERE availability_id = ? AND claim_key = 'lifecycle'",
     ).run(observedAt, availabilityId);
-
-    const route = getModelView("gemini-2.5-flash")?.routes.find(
-      (item) => item.availability.id === availabilityId,
-    );
-    expect(route?.claimEvidence.find((claim) => claim.claimKey === "lifecycle")).toMatchObject({
-      availabilityId,
-      freshness: "stale",
-      value: {
-        exactModelId: "gemini-2.5-flash",
-        status: "deprecated_alias",
-        replacementModelId: "gemini-3.5-flash-lite",
-      },
-    });
-
-    const detail = await renderModelDetail("gemini-2.5-flash");
-    expect(detail).not.toContain('aria-label="Google Gemini deprecation notice"');
-    expect(detail).not.toContain(
-      "Deprecated API alias — Google routes requests to gemini-3.5-flash-lite",
-    );
-    expect(detail).toContain("Lifecycle · expired");
-    expect(detail).toContain("Last listed");
-    expect(route?.availability).toMatchObject({
-      status: "available",
-      verificationConfidence: "likely",
-      inputPricePerMillion: 0,
-      outputPricePerMillion: 0,
-    });
-  });
-
-  it("does not show the Gemini 2.5 Flash alias notice for current lifecycle evidence naming a different exact model ID", async () => {
-    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
-
-    const availabilityId = "gemini-2.5-flash__google";
     const lifecycle = getDb().prepare(
       "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
     ).get(availabilityId) as { value_json: string };
@@ -321,10 +329,14 @@ describe("Gemini evidence on model pages", () => {
     ).run(JSON.stringify({ ...value, exactModelId: "gemini-2.5-pro" }), availabilityId);
 
     const detail = await renderModelDetail("gemini-2.5-flash");
-    expect(detail).not.toContain('aria-label="Google Gemini deprecation notice"');
-    expect(detail).not.toContain(
-      "Deprecated API alias — Google routes requests to gemini-3.5-flash-lite",
+    const archivedRoute = getModelView("gemini-2.5-flash")?.archivedRoutes.find(
+      (route) => route.availability.id === availabilityId,
     );
+    expect(archivedRoute?.claimEvidence.find((claim) => claim.claimKey === "lifecycle")?.freshness)
+      .toBe("stale");
+    expect(detail).toContain("Archived — deprecated API alias");
+    expect(detail).toContain("lifecycle · stale");
+    expect(detail).toContain('href="/models/gemini-3.5-flash-lite"');
   });
 
   it.each([

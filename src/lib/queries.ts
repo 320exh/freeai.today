@@ -2,6 +2,10 @@ import { getDb, isSeeded } from "./db";
 import { seedDatabase } from "./seed";
 import { getLatestCollectorFreshness } from "./collector-freshness";
 import { expirationSortValue, isExpiringWithinDays } from "./expiring";
+import {
+  getGeminiAliasArchiveForModel,
+  isArchivedGoogleGeminiAliasRoute,
+} from "./gemini-alias-archive";
 import type { QuickSearchEntry } from "./quick-search";
 import type {
   Model,
@@ -310,8 +314,17 @@ export function getAllHarnesses(): Harness[] {
 export function getQuickSearchIndex(): QuickSearchEntry[] {
   ensureSeeded();
   const db = getDb();
-  const models = db.prepare("SELECT id, name FROM models ORDER BY name").all()
-    .map((row) => ({ id: text(row.id), name: text(row.name) }));
+  const activeModelIds = new Set(getAvailability({ activeOnly: true }).map((a) => a.modelId));
+  const models = db.prepare("SELECT id, name, provider_id FROM models ORDER BY name").all()
+    .map((row) => ({
+      id: text(row.id),
+      name: text(row.name),
+      providerId: text(row.provider_id),
+    }))
+    .filter(({ id, providerId }) =>
+      !getGeminiAliasArchiveForModel(id, providerId) || activeModelIds.has(id),
+    )
+    .map(({ id, name }) => ({ id, name }));
   const providers = db.prepare("SELECT id, name FROM providers ORDER BY name").all()
     .map((row) => ({ id: text(row.id), name: text(row.name) }));
   const harnesses = db.prepare("SELECT id, name FROM harnesses ORDER BY name").all()
@@ -342,7 +355,10 @@ export function getAvailability(filters: { modelId?: string; providerId?: string
   if (filters.status) { sql += " AND status = ?"; args.push(filters.status); }
   if (filters.activeOnly) { sql += " AND is_active = 1"; }
   sql += " ORDER BY status, provider_id";
-  return db.prepare(sql).all(...args).map(rowToAvailability);
+  const availability = db.prepare(sql).all(...args).map(rowToAvailability);
+  return filters.activeOnly
+    ? availability.filter((a) => !isArchivedGoogleGeminiAliasRoute(a))
+    : availability;
 }
 
 export function getHarnessCompat(filters: { modelId?: string; harnessId?: string; providerId?: string } = {}): HarnessCompat[] {
@@ -1030,21 +1046,12 @@ export function loadGraph(includeHistorical = false): Graph {
 }
 
 function enrichModel(m: Model, g: Graph): ModelView {
-  const availList = (g.availByModel.get(m.id) ?? []).filter((a) => isFreeAccess(a));
-  const routes: ModelFreeRoute[] = availList
-    .map((a) => {
-      const provider = g.providerMap.get(a.providerId);
-      if (!provider) return null;
-      const claimEvidence = g.claimEvidenceByAvail.get(a.id) ?? [];
-      return {
-        availability: a,
-        provider,
-        freshness: routeFreshnessWithClaims(a, claimEvidence),
-        sources: g.sourcesByAvail.get(a.id) ?? [],
-        claimEvidence,
-      } as ModelFreeRoute;
-    })
-    .filter((r): r is ModelFreeRoute => r !== null);
+  const availList = (g.availByModel.get(m.id) ?? []).filter(
+    (a) => isFreeAccess(a) && !isArchivedGoogleGeminiAliasRoute(a),
+  );
+  const routes = availList
+    .map((a) => modelFreeRoute(a, g))
+    .filter((route): route is ModelFreeRoute => route !== null);
 
   const hc = g.hcByModel.get(m.id) ?? [];
   const confRank: Record<VerificationConfidence, number> = { verified: 3, likely: 2, unverified: 1, stale: 0 };
@@ -1096,10 +1103,30 @@ function enrichModel(m: Model, g: Graph): ModelView {
   };
 }
 
+function modelFreeRoute(availability: Availability, graph: Graph): ModelFreeRoute | null {
+  const provider = graph.providerMap.get(availability.providerId);
+  if (!provider) return null;
+  const claimEvidence = graph.claimEvidenceByAvail.get(availability.id) ?? [];
+  return {
+    availability,
+    provider,
+    freshness: routeFreshnessWithClaims(availability, claimEvidence),
+    sources: graph.sourcesByAvail.get(availability.id) ?? [],
+    claimEvidence,
+  };
+}
+
 export function getModelViews(): ModelView[] {
   ensureSeeded();
   const g = loadGraph();
-  return g.models.map((m) => enrichModel(m, g));
+  return g.models
+    .map((model) => enrichModel(model, g))
+    .filter((view) => {
+      if (!getGeminiAliasArchiveForModel(view.id, view.providerId)) return true;
+      return (g.availByModel.get(view.id) ?? []).some(
+        (availability) => !isArchivedGoogleGeminiAliasRoute(availability),
+      );
+    });
 }
 
 /** Models that currently have at least one free access route. */
@@ -1113,6 +1140,7 @@ export function getModelView(id: string): (
     sources: Source[];
     changes: ChangeHistory[];
     withheldRoutes: WithheldModelRoute[];
+    archivedRoutes: ModelFreeRoute[];
   }
 ) | null {
   const m = getModel(id);
@@ -1120,8 +1148,13 @@ export function getModelView(id: string): (
   const g = loadGraph();
   const mv = enrichModel(m, g);
   const historyGraph = loadGraph(true);
+  const archivedRoutes = (historyGraph.availByModel.get(id) ?? [])
+    .filter(isArchivedGoogleGeminiAliasRoute)
+    .map((availability) => modelFreeRoute(availability, historyGraph))
+    .filter((route): route is ModelFreeRoute => route !== null);
   const withheldRoutes = (historyGraph.availByModel.get(id) ?? []).flatMap((availability) => {
     if (
+      isArchivedGoogleGeminiAliasRoute(availability) ||
       (availability.providerId !== "groq" && availability.providerId !== "google") ||
       availability.isActive ||
       availability.status !== "unknown"
@@ -1147,6 +1180,7 @@ export function getModelView(id: string): (
   return {
     ...mv,
     withheldRoutes,
+    archivedRoutes,
     harnessCompat: g.hcByModel.get(id) ?? [],
     sources: getSources({ modelId: id }),
     changes: getChanges(200).filter((c) => c.entityId.includes(id) || c.entityId.includes(`${m.providerId}__`)),
@@ -1236,7 +1270,11 @@ export function getCrossProviderRoutes(modelId: string): CrossProviderRoute[] {
     verificationConfidence: text(r.verification_confidence),
     lastVerifiedAt: nullableText(r.last_verified_at),
   };
-  });
+  }).filter((route) => !isArchivedGoogleGeminiAliasRoute({
+    id: route.availabilityId,
+    modelId: route.modelId,
+    providerId: route.providerId,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1714,12 +1752,12 @@ export interface DashboardStats {
 
 export function getStaleCount(thresholdDays = STALE_THRESHOLD_DAYS): number {
   ensureSeeded();
-  const db = getDb();
   const cutoff = new Date(Date.now() - thresholdDays * 86400000).toISOString().slice(0, 10);
-  const r = db.prepare(
-    "SELECT COUNT(*) AS c FROM availability WHERE is_active=1 AND data_origin != 'seed' AND (last_verified_at IS NULL OR last_verified_at < ?)"
-  ).get(cutoff) as { c: number };
-  return r.c;
+  return getAvailability({ activeOnly: true }).filter(
+    (availability) =>
+      availability.dataOrigin !== "seed" &&
+      (!availability.lastVerifiedAt || availability.lastVerifiedAt < cutoff),
+  ).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -1737,26 +1775,15 @@ export interface DataState {
 
 export function getDataState(): DataState {
   ensureSeeded();
-  const db = getDb();
-  const rows = db
-    .prepare(
-      "SELECT data_origin, provider_id, COUNT(*) AS c FROM availability WHERE is_active = 1 GROUP BY data_origin, provider_id"
-    )
-    .all()
-    .map((row) => ({
-      data_origin: text(row.data_origin),
-      provider_id: text(row.provider_id),
-      c: numberOrZero(row.c),
-    }));
   let seedRouteCount = 0;
   let liveRouteCount = 0;
   const liveProviders = new Set<string>();
-  for (const r of rows) {
-    if (r.data_origin === "live_collector") {
-      liveRouteCount += r.c;
-      liveProviders.add(r.provider_id);
-    } else if (r.data_origin === "seed") {
-      seedRouteCount += r.c;
+  for (const availability of getAvailability({ activeOnly: true })) {
+    if (availability.dataOrigin === "live_collector") {
+      liveRouteCount += 1;
+      liveProviders.add(availability.providerId);
+    } else if (availability.dataOrigin === "seed") {
+      seedRouteCount += 1;
     }
   }
   return {

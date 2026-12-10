@@ -761,7 +761,10 @@ export async function runGeminiCollector(opts: RunOptions = {}): Promise<Collect
 
   if (!dryRun && officialEvidence) {
     for (const n of normalized) {
-      if (!GEMINI_EVIDENCE_MODEL_IDS.includes(n.model.id as (typeof GEMINI_EVIDENCE_MODEL_IDS)[number]) || n.isFree) {
+      if (
+        !GEMINI_EVIDENCE_MODEL_IDS.includes(n.model.id as (typeof GEMINI_EVIDENCE_MODEL_IDS)[number]) ||
+        n.isFree
+      ) {
         continue;
       }
       const existingModel = syntheticModelIds.has(n.model.id)

@@ -575,6 +575,44 @@ describe("Gemini runGeminiCollector", () => {
     expect(r1.status).toBe("partial");
   });
 
+  it("keeps deprecated aliases active and refreshes their evidence on routine runs", async () => {
+    const options = {
+      apiKey: "k",
+      fetchImpl: catalogFetch([
+        mkModel("gemini-2.5-flash"),
+        mkModel("gemini-2.5-pro"),
+        mkModel("gemini-2.5-flash-lite"),
+      ]),
+    };
+    const db = getDb();
+    const aliasIds = ["gemini-2.5-flash__google", "gemini-2.5-pro__google"];
+    const firstRunAt = new Date(Date.now() - 60_000);
+    await runGeminiCollector({ ...options, now: firstRunAt });
+
+    for (const id of aliasIds) {
+      expect(db.prepare("SELECT is_active FROM availability WHERE id = ?").get(id))
+        .toEqual({ is_active: 1 });
+    }
+
+    const refreshedAt = new Date();
+    const refresh = await runGeminiCollector({ ...options, now: refreshedAt });
+    expect(refresh.freeModels).toBeGreaterThan(0);
+    expect(refresh.reactivatedFreeRoutes).not.toEqual(expect.arrayContaining(aliasIds));
+    for (const id of aliasIds) {
+      expect(db.prepare("SELECT is_active FROM availability WHERE id = ?").get(id))
+        .toEqual({ is_active: 1 });
+      expect(db.prepare(
+        "SELECT observed_at FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'lifecycle'",
+      ).get(id)).toEqual({ observed_at: refreshedAt.toISOString() });
+    }
+    expect(refresh.newFreeRoutes).not.toEqual(expect.arrayContaining(aliasIds));
+    expect(db.prepare(
+      "SELECT COUNT(*) AS c FROM change_history WHERE entity_id IN (?, ?) AND field_changed = 'archived'",
+    ).get(...aliasIds)).toMatchObject({ c: 0 });
+    expect(db.prepare("SELECT is_active FROM availability WHERE id = 'gemini-2.5-flash-lite__google'").get())
+      .toMatchObject({ is_active: 1 });
+  });
+
   it("adds a new free model discovered in a later run", async () => {
     await runGeminiCollector({ apiKey: "k", fetchImpl: catalogFetch([mkModel("gemini-2.5-flash")]) });
     const catalog2 = [mkModel("gemini-2.5-flash"), mkModel("gemini-2.0-flash")];
@@ -985,6 +1023,12 @@ describe("Gemini official evidence refresh", () => {
       "SELECT is_active, status FROM availability WHERE id = ?",
     ).get("gemini-2.5-flash__google"));
     expect(route).toMatchObject({ is_active: 1, status: "available" });
+    expect(getModelView("gemini-2.5-flash")).toMatchObject({
+      routes: [],
+      archivedRoutes: [
+        { availability: { id: "gemini-2.5-flash__google", isActive: true } },
+      ],
+    });
     const listing = JSON.parse(requiredRow(getDb().prepare(
       "SELECT value_json FROM availability_claim_evidence WHERE availability_id = ? AND claim_key = 'catalog_listing'",
     ).get("gemini-2.5-flash__google")).value_json as string);
