@@ -17,9 +17,7 @@ import {
 const NOW = Date.parse("2026-12-09T12:00:00.000Z");
 const TEMP_DIRS: string[] = [];
 const SIX_HOURS = 6 * 60 * 60 * 1000;
-const FIXTURE_TEMP_ROOT = process.env.LOCALAPPDATA
-  ? path.join(process.env.LOCALAPPDATA, "Temp", "opencode")
-  : path.join(os.homedir(), "AppData", "Local", "Temp", "opencode");
+const FIXTURE_TEMP_ROOT = os.tmpdir();
 
 afterEach(() => {
   for (const directory of TEMP_DIRS.splice(0)) {
