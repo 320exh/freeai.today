@@ -374,6 +374,12 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                       label="Payment"
                       value={a.paymentRequirementKnown ? (a.requiresPaymentMethod ? "Required" : "No card required") : "Unknown (not confirmed)"}
                       warn={!a.paymentRequirementKnown}
+                      note={
+                        openRouterFreeLimitsLink
+                          ? "OpenRouter documents that its base free allowance requires no credit purchase."
+                          : undefined
+                      }
+                      link={openRouterFreeLimitsLink}
                     />
                     <Field label="Access" value={[a.requiresApiKey ? "API key" : "No key", a.requiresSignup ? "Signup" : "No signup"].join(" · ")} />
                     {a.apiFormat && <Field label="API format" value={a.apiFormat} />}
@@ -909,11 +915,13 @@ function Field({
   label,
   value,
   warn,
+  note,
   link,
 }: {
   label: string;
   value: string;
   warn?: boolean;
+  note?: string;
   link?: { href: string; label: string };
 }) {
   return (
@@ -921,7 +929,17 @@ function Field({
       <dt className="eyebrow !text-[10px]">{label}</dt>
       <dd className={`text-[12.5px] break-words ${warn ? "tone-text" : "text-[var(--fg)]"}`} data-tone={warn ? "warn" : undefined}>
         {value}
-        {link && (
+        {note ? (
+          <span className="block mt-1 text-[var(--fg-dim)]">
+            {note}
+            {link && (
+              <>
+                {" "}
+                <Link href={link.href} className="link">{link.label}</Link>
+              </>
+            )}
+          </span>
+        ) : link && (
           <>
             {" "}
             <Link href={link.href} className="link">{link.label}</Link>

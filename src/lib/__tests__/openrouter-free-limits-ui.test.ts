@@ -71,12 +71,29 @@ describe("OpenRouter free request limits note", () => {
     const eligible = await renderModelDetail(openRouterFreeId);
     expect(eligible).toContain("See OpenRouter’s shared free request limits");
     expect(eligible).toContain('href="/providers/openrouter#openrouter-free-request-limits"');
+    const eligiblePaymentField = eligible.match(
+      /<dt[^>]*>Payment<\/dt><dd[^>]*>([\s\S]*?)<\/dd>/,
+    )?.[1];
+    expect(eligiblePaymentField).toContain("Unknown (not confirmed)");
+    expect(eligiblePaymentField).toContain(
+      "OpenRouter documents that its base free allowance requires no credit purchase.",
+    );
+    expect(eligiblePaymentField).toContain(
+      'href="/providers/openrouter#openrouter-free-request-limits"',
+    );
+    expect(eligiblePaymentField).not.toContain("No card required");
 
     const freeRouter = await renderModelDetail(freeRouterId);
     expect(freeRouter).not.toContain("See OpenRouter’s shared free request limits");
+    expect(freeRouter).not.toContain(
+      "OpenRouter documents that its base free allowance requires no credit purchase.",
+    );
 
     const otherProvider = await renderModelDetail(otherProviderFreeId);
     expect(otherProvider).not.toContain("See OpenRouter’s shared free request limits");
+    expect(otherProvider).not.toContain(
+      "OpenRouter documents that its base free allowance requires no credit purchase.",
+    );
 
     const providerPage = renderToStaticMarkup(
       await ProviderPage({ params: Promise.resolve({ id: "openrouter" }) }),
