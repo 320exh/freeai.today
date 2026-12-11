@@ -11,6 +11,7 @@ import { GEMINI_CLAIM_TTL_MS, GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors
 
 const db = getDb();
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
+const GEMINI_REQUIRED_CLAIM_COUNT = GEMINI_EVIDENCE_MODEL_IDS.length * 3;
 
 function insertRun(
   id: string,
@@ -103,8 +104,8 @@ describe("collector health", () => {
     ]);
     expect(statuses.find(({ id }) => id === "google")).toMatchObject({
       refreshComplete: true,
-      refreshedClaimCount: 24,
-      requiredClaimCount: 24,
+      refreshedClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
+      requiredClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
     });
     expect(formatCollectorHealthStatus(statuses.find(({ id }) => id === "google")!)).toContain("complete evidence refresh");
     expect(collectorHealthExitCode(statuses)).toBe(0);
@@ -170,10 +171,10 @@ describe("collector health", () => {
     expect(collectorHealthExitCode(statuses)).toBe(1);
   });
 
-  it("rejects 24 evidence rows when one required per-ID claim is missing", () => {
+  it("rejects a refresh when one claim for the newly configured model is missing", () => {
     const startedAt = new Date(NOW - 30 * 60_000).toISOString();
     insertRun("health-google-incomplete", "google", "partial", startedAt);
-    insertGeminiClaims(startedAt, { modelId: "gemini-2.5-flash-lite", claimKey: "lifecycle" });
+    insertGeminiClaims(startedAt, { modelId: "gemini-3.8-flash", claimKey: "pricing" });
     db.prepare(
       `INSERT INTO availability_claim_evidence
         (availability_id, claim_key, value_json, source_id, source_url, observed_at, freshness_ttl_ms, confidence)
@@ -191,7 +192,7 @@ describe("collector health", () => {
     const totalEvidenceRows = db.prepare(
       "SELECT COUNT(*) AS count FROM availability_claim_evidence WHERE source_id = 'mock-gemini-source'",
     ).get() as { count: number };
-    expect(totalEvidenceRows.count).toBe(24);
+    expect(totalEvidenceRows.count).toBe(GEMINI_REQUIRED_CLAIM_COUNT);
 
     const google = getCollectorHealthStatuses(NOW).find(({ id }) => id === "google")!;
 
@@ -200,10 +201,12 @@ describe("collector health", () => {
       healthy: false,
       latestRunStatus: "partial",
       refreshComplete: false,
-      refreshedClaimCount: 23,
-      requiredClaimCount: 24,
+      refreshedClaimCount: GEMINI_REQUIRED_CLAIM_COUNT - 1,
+      requiredClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
     });
     expect(formatCollectorHealthStatus(google)).toContain("partial evidence refresh incomplete");
-    expect(formatCollectorHealthStatus(google)).toContain("23/24 required claims refreshed");
+    expect(formatCollectorHealthStatus(google)).toContain(
+      `${GEMINI_REQUIRED_CLAIM_COUNT - 1}/${GEMINI_REQUIRED_CLAIM_COUNT} required claims refreshed`,
+    );
   });
 });

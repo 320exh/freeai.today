@@ -4,6 +4,9 @@ import { DataBanner } from "@/components/DataBanner";
 import { getDb } from "@/lib/db";
 import { getLatestCollectorFreshnessRuns } from "@/lib/queries";
 import { COLLECTOR_STALE_AFTER_MS, getCollectionAge } from "@/lib/collector-freshness";
+import { GEMINI_EVIDENCE_MODEL_IDS } from "@/lib/collectors/gemini-evidence";
+
+const GEMINI_REQUIRED_CLAIM_COUNT = GEMINI_EVIDENCE_MODEL_IDS.length * 3;
 
 describe("collector freshness", () => {
   afterEach(() => {
@@ -69,7 +72,7 @@ describe("collector freshness", () => {
         latestRunStatus: "partial",
         refreshComplete: false,
         refreshedClaimCount: 0,
-        requiredClaimCount: 24,
+        requiredClaimCount: GEMINI_REQUIRED_CLAIM_COUNT,
       },
       {
         collectorId: "openrouter",
@@ -113,7 +116,9 @@ describe("collector freshness", () => {
     const markup = renderToStaticMarkup(await DataBanner());
     expect(markup).toContain('role="note" data-tone="warn"');
     expect(markup).toContain("Google AI (Gemini)");
-    expect(markup).toContain("latest Gemini success refresh incomplete (0/24 required claims refreshed,");
+    expect(markup).toContain(
+      `latest Gemini success refresh incomplete (0/${GEMINI_REQUIRED_CLAIM_COUNT} required claims refreshed,`,
+    );
     expect(markup).toContain("h ago");
     expect(markup).not.toContain("private error detail");
     expect(markup).not.toContain("private run summary");
