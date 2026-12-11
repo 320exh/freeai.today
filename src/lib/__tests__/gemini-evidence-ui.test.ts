@@ -166,6 +166,27 @@ async function renderModelDetail(modelId: string): Promise<string> {
   }));
 }
 
+async function expectGemini25ProArchivedAndUndiscoverable(detail: string): Promise<void> {
+  const availabilityId = "gemini-2.5-pro__google";
+  expect(detail).toContain("Archived — deprecated API alias");
+  expect(getAvailability({ providerId: "google", activeOnly: true })
+    .some((route) => route.id === availabilityId)).toBe(false);
+  expect(queryModels({}).some((model) => model.id === "gemini-2.5-pro")).toBe(false);
+  expect(getModelViews().some((model) => model.id === "gemini-2.5-pro")).toBe(false);
+  expect(getFreeModels().some((model) => model.id === "gemini-2.5-pro")).toBe(false);
+  expect(getQuickSearchIndex().some((entry) => entry.id === "gemini-2.5-pro")).toBe(false);
+
+  const listing = await renderModelsPage();
+  expect(listing).not.toContain('href="/models/gemini-2.5-pro"');
+
+  const response = await getFreeModelsApi(
+    new Request("https://freeai.today/api/models/free?limit=200"),
+  );
+  expect(response.status).toBe(200);
+  const payload = await response.json() as { models: { id: string }[] };
+  expect(payload.models.some((model) => model.id === "gemini-2.5-pro")).toBe(false);
+}
+
 beforeEach(() => {
   navigationMock.push.mockReset();
   navigationMock.search = "";
@@ -414,8 +435,14 @@ describe("Gemini evidence on model pages", () => {
     await assertPublicDiscovery();
   });
 
-  it("keeps the direct Flash and Pro detail pages prominent, linked, and backed by preserved evidence", async () => {
+  it("links the archived Pro page to its current Google free route and preserves the source notice", async () => {
     await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+
+    expect(getModelView("gemini-3.8-flash")?.routes.some(
+      (route) =>
+        route.availability.id === "gemini-3.8-flash__google" &&
+        route.provider.id === "google",
+    )).toBe(true);
 
     for (const availabilityId of ["gemini-2.5-flash__google", "gemini-2.5-pro__google"]) {
       expect(getDb().prepare("SELECT is_active FROM availability WHERE id = ?").get(availabilityId))
@@ -439,11 +466,32 @@ describe("Gemini evidence on model pages", () => {
     const proMetadata = await generateModelMetadata({
       params: Promise.resolve({ id: ["gemini-2.5-pro"] }),
     });
-    expect(proDetail).toContain("Archived — deprecated API alias");
     expect(proDetail).toContain("automatically routes Gemini 2.5 Pro API requests");
     expect(proDetail).toContain("gemini-3.8-flash");
+    expect(proDetail).toContain('href="/models/gemini-3.8-flash"');
     expect(proDetail).toContain('href="https://aistudio.google.com/docs/deprecations"');
+    expect(proDetail).toContain("Google Gemini API — Deprecations");
     expect(proMetadata.title).toBe("Free access to Gemini 2.5 Pro");
+    await expectGemini25ProArchivedAndUndiscoverable(proDetail);
+  });
+
+  it("falls back to Google's deprecation guidance when the exact Pro replacement route is not current-free", async () => {
+    await runGeminiCollector({ apiKey: "mock-key", fetchImpl });
+    getDb().prepare(
+      "UPDATE availability SET is_active = 0, status = 'unknown' WHERE id = ?",
+    ).run("gemini-3.8-flash__google");
+    expect(getModelView("gemini-3.8-flash")?.routes.some(
+      (route) => route.availability.id === "gemini-3.8-flash__google",
+    )).toBe(false);
+
+    const proDetail = await renderModelDetail("gemini-2.5-pro");
+    expect(proDetail).toContain("Archived — deprecated API alias");
+    expect(proDetail).toContain("automatically routes Gemini 2.5 Pro API requests");
+    expect(proDetail).not.toContain('href="/models/gemini-3.8-flash"');
+    expect(proDetail).toContain('href="https://aistudio.google.com/docs/deprecations"');
+    expect(proDetail).toContain("Google&#x27;s official replacement guidance");
+    expect(proDetail).toContain("Google Gemini API — Deprecations");
+    await expectGemini25ProArchivedAndUndiscoverable(proDetail);
   });
 
   it("keeps the archive label when the preserved exact-ID lifecycle observation expires or changes", async () => {

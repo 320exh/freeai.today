@@ -84,6 +84,26 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
   const providerMap = new Map(providers.map((p) => [p.id, p]));
   const crossProvider = getCrossProviderRoutes(id);
   const archivedAlias = getGeminiAliasArchiveForModel(m.id, m.providerId);
+  const archivedAliasReplacementRoute = archivedAlias?.modelId === "gemini-2.5-pro"
+    ? getModelView(archivedAlias.replacementModelId)?.routes.find(
+        (route) =>
+          route.availability.id === `${archivedAlias.replacementModelId}__google` &&
+          route.provider.id === "google",
+      )
+    : undefined;
+  const archivedAliasReplacementLink = archivedAlias
+    ? archivedAliasReplacementRoute
+      ? {
+          href: `/models/${encodeURIComponent(archivedAlias.replacementModelId)}`,
+          label: archivedAlias.replacementName,
+          isExternal: false,
+        }
+      : {
+          href: archivedAlias.replacementHref,
+          label: archivedAlias.replacementLinkText,
+          isExternal: archivedAlias.replacementLinkIsExternal,
+        }
+    : null;
   const archivedAliasRoute = archivedAlias
     ? m.archivedRoutes.find((route) => isArchivedGoogleGeminiAliasRoute(route.availability))
     : undefined;
@@ -203,13 +223,16 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
               <p className="text-[13px] text-[var(--fg-dim)] leading-relaxed">
                 {archivedAlias.explanation}
               </p>
-              {archivedAlias.replacementLinkIsExternal ? (
-                <ExternalLink href={archivedAlias.replacementHref}>
-                  {archivedAlias.replacementLinkText}
+              {archivedAliasReplacementLink?.isExternal ? (
+                <ExternalLink href={archivedAliasReplacementLink.href}>
+                  {archivedAliasReplacementLink.label}
                 </ExternalLink>
               ) : (
-                <Link href={archivedAlias.replacementHref} className="link w-fit">
-                  {archivedAlias.replacementLinkText}
+                <Link
+                  href={archivedAliasReplacementLink?.href ?? archivedAlias.replacementHref}
+                  className="link w-fit"
+                >
+                  {archivedAliasReplacementLink?.label ?? archivedAlias.replacementLinkText}
                 </Link>
               )}
               {archivedAliasRoute && archivedAliasRoute.claimEvidence.length > 0 && (
