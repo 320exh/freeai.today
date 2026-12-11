@@ -43,7 +43,7 @@ See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-rou
 
 **OPTIONAL**
 - `FREEAI_AGENT_AUTH_ENABLED` — must be exactly `true` to authorize a broker bearer token; keep
-  it `false` until separately approved.
+  it `false` on deployments where broker access has not been approved.
 - `FREEAI_AGENT_AUTH_MODE` — `broker-rs256` selects the local public-key verifier. Other modes
   fail closed for broker bearer credentials in this release.
 - `FREEAI_AGENT_SIGNING_ISSUER`, `FREEAI_AGENT_SIGNING_AUDIENCE`,
@@ -67,11 +67,12 @@ See [SECURITY.md](SECURITY.md) for the canonical public-access and protected-rou
   the default unless you redirect the whole `data/` volume; the scheduler lock file lives
   next to it.
 
-### 3.1 Staged broker-key configuration (disabled; not deployed)
+### 3.1 Disabled broker-auth example (for deployments without approval)
 
-This is the exact public verification configuration for the locally staged key. It is a
-candidate for `/opt/freeai/.env.local` only after approval; it does not activate the broker key
-or grant agent access. The JWK is public material and contains no private key:
+This sample is for a deployment that intentionally keeps broker bearer authentication disabled.
+It does not grant agent access and leaves owner Basic Auth unchanged. Use it only where broker
+access has not been approved; its `false` setting is not the smoke expectation for an approved,
+broker-enabled deployment. The JWK is public material and contains no private key:
 
 ```dotenv
 FREEAI_AGENT_AUTH_ENABLED=false
@@ -83,9 +84,10 @@ FREEAI_AGENT_SIGNING_PUBLIC_KEYS_JSON='{"opencode-640b0bfb49714ef48043a008424ea9
 FREEAI_AGENT_SIGNING_REVOKED_KIDS=
 ```
 
-The key ID is `opencode-640b0bfb49714ef48043a008424ea925`. Do not change the gate or activate
-the broker-side key in this release. The deploy smoke test checks that the running `freeai`
-process has `FREEAI_AGENT_AUTH_ENABLED=false`.
+The key ID is `opencode-640b0bfb49714ef48043a008424ea925`. This disabled-auth example does not
+change production settings. When validating a deployment that intentionally uses it, pass
+`--expect-agent-auth disabled`; approved broker-enabled production uses the enabled expectation
+and `broker-rs256` mode shown below.
 
 The application enables SQLite WAL mode with a 5-second busy timeout on each connection.
 While the database is open, SQLite may create `-wal` and `-shm` files beside the main
@@ -278,15 +280,23 @@ Enable both the timer and the web service with `systemctl enable --now freeai.ti
 
 ## 8. Post-deploy validation
 
-Run the deployment smoke test against the live instance (from the project root on the host,
-with the same env as the app — it never prints secret values):
+From the authorized Windows runner, use the configured SSH alias `freemodelwatch` (not the
+public web hostname) to run the read-only smoke test against the local app origin. The script
+never prints secret values. For approved broker-enabled production:
 
-```bash
-npm run smoke:deploy -- --base-url http://localhost:3000
-# fuller run (runs the collector + exercises web restart; supply the plaintext admin password to
-# verify a successful login):
-SMOKE_ADMIN_PASSWORD='<admin password>' npm run smoke:deploy -- --base-url https://<domain> --collector --restart
+```powershell
+ssh freemodelwatch 'cd /opt/freeai && sudo npm run smoke:deploy -- --base-url http://localhost:3000 --expect-agent-auth enabled --expect-agent-auth-mode broker-rs256'
 ```
+
+For a deployment intentionally configured with broker authentication disabled, use this
+separately labeled expectation instead:
+
+```powershell
+ssh freemodelwatch 'cd /opt/freeai && sudo npm run smoke:deploy -- --base-url http://localhost:3000 --expect-agent-auth disabled'
+```
+
+Do not add `--collector` or `--restart` to a read-only release verification; those opt-in checks
+run a collector or restart the web service.
 
 It reports PASS/FAIL/SKIP for: required/optional env config, public endpoint availability,
 database health and collector freshness, `/admin` withholding its admin UI without valid
@@ -492,13 +502,16 @@ production secrets; the test suite mocks external services.
 
 ### 12.2 Production update (Git pull, not scp)
 
-The server's working tree tracks `origin/main`. Deploy a new commit with:
+From the authorized Windows runner, use the configured SSH alias `freemodelwatch`; it is an SSH
+config alias, not the public web hostname. Fetch `main`, verify the fetched SHA is the approved
+release commit, then update the server checkout and dependencies:
 
-```bash
-cd /opt/freeai
-git fetch origin
-git reset --hard origin/main
-npm ci
+```powershell
+ssh freemodelwatch 'cd /opt/freeai && git fetch origin main'
+ssh freemodelwatch 'git -C /opt/freeai rev-parse origin/main'
+# Continue only after confirming the output is the exact approved release SHA.
+ssh freemodelwatch 'git -C /opt/freeai reset --hard origin/main'
+ssh freemodelwatch 'cd /opt/freeai && npm ci'
 ```
 
 `npm ci` refreshes the locked production dependencies, including `jose` used by the broker
@@ -516,10 +529,10 @@ untouched (Git does not manage them):
 
 Only for **application source changes**:
 
-```bash
-sudo npm run build
-sudo chown -R ubuntu:ubuntu .next
-sudo systemctl restart freeai
+```powershell
+ssh freemodelwatch 'cd /opt/freeai && sudo npm run build'
+ssh freemodelwatch 'cd /opt/freeai && sudo chown -R ubuntu:ubuntu .next'
+ssh freemodelwatch 'sudo systemctl restart freeai.service'
 ```
 
 On the current host, `.env.local` is intentionally `root:root` with mode `0600`, while the
@@ -562,13 +575,29 @@ the same read-only logic as `npm run collect:health`. The public health-endpoint
 check must succeed without preview credentials. It never prints secrets and is
 non-destructive by default.
 
-Run it from the server (local-origin, behind Caddy) as root. The script reads the protected
-`.env.local` but never prints secret values; do not loosen the file's permissions.
+Run it from the authorized Windows runner via `freemodelwatch`; it targets the server's local
+origin behind Caddy. The script reads the protected `.env.local` but never prints secret values;
+do not loosen the file's permissions. The production expectation is enabled broker auth in
+`broker-rs256` mode:
 
-```bash
-cd /opt/freeai
-sudo npm run smoke:deploy -- --base-url http://localhost:3000
+```powershell
+ssh freemodelwatch 'cd /opt/freeai && sudo npm run smoke:deploy -- --base-url http://localhost:3000 --expect-agent-auth enabled --expect-agent-auth-mode broker-rs256'
 ```
+
+For an intentionally disabled-auth deployment, use `--expect-agent-auth disabled` instead, as
+shown in §8. The smoke checks unauthenticated `/admin`; separately verify that the
+unauthenticated verification-queue GET is rejected:
+
+```powershell
+ssh freemodelwatch 'curl -sS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/api/verification-queue'
+```
+
+Expect HTTP 401. For the positive broker read check, use the already-approved Windows broker
+tool/client to GET `https://freeai.today/api/verification-queue` with its existing authorization.
+Do not export, copy, paste, log, or transfer the bearer token to SSH, a shell, or chat; confirm
+the HTTP 200 status without displaying the queue body. The application marks this response
+`Cache-Control: no-store`; the broker client may not expose the raw response header. Broker
+access remains read-only, and owner Basic Auth remains independent.
 
 Opt-in, state-changing checks (not needed for a routine health check):
 - `--collector` — also run `npm run collect:all` and verify its exit-code contract
