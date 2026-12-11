@@ -104,6 +104,10 @@ the backup's integrity and required schema before restoring it. Restore refuses 
 existing database unless `--force` is supplied. Stop the web server and collector before
 restoring, and verify the restored file with `PRAGMA integrity_check`.
 
+Backups made before the 2026-12-11 Groq source-claim correction may contain the old provider-level
+`30 RPM / ~14,400 req/day` claim in `sources.id='src-groq-pricing'`. After restoring such a
+backup, check that row's `claim_supported`; restores do not rewrite it automatically.
+
 Backups contain the full database, including admin usernames recorded in verification
 history. Keep them private. These commands do not configure off-host storage, retention, or
 scheduling. Production backup storage and running a restore on the production host require
