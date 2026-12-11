@@ -7,6 +7,7 @@ export const GEMINI_EVIDENCE_MODEL_IDS = [
   "gemini-3.5-flash-lite",
   "gemini-3.6-flash",
   "gemini-3.7-flash",
+  "gemini-3.8-flash",
 ] as const;
 
 export const GEMINI_CLAIM_TTL_MS = 6 * 60 * 60 * 1000;

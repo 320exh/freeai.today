@@ -268,23 +268,37 @@ describe("standalone collector freshness checker", () => {
         (id, model_id, provider_id, is_active, data_origin, collection_mode)
        VALUES (?, ?, ?, 1, 'live_collector', 'live')`,
     ).run("gemini-2.5-flash__google", "gemini-2.5-flash", "google");
+    fixtureDb.prepare(
+      `INSERT INTO availability
+        (id, model_id, provider_id, is_active, data_origin, collection_mode)
+       VALUES (?, ?, ?, 1, 'live_collector', 'live')`,
+    ).run("gemini-3.8-flash__google", "gemini-3.8-flash", "google");
     const insertEvidence = fixtureDb.prepare(
       `INSERT INTO availability_claim_evidence
         (availability_id, claim_key, value_json, observed_at, freshness_ttl_ms)
        VALUES (?, ?, ?, ?, ?)`,
     );
-    for (const [key, value] of [
-      ["catalog_listing", { exactModelId: "gemini-2.5-flash", listed: true }],
-      ["pricing", { exactModelId: "gemini-2.5-flash", status: "unknown" }],
-      ["lifecycle", { exactModelId: "gemini-2.5-flash", status: "unknown" }],
+    for (const [modelId, claims] of [
+      ["gemini-2.5-flash", [
+        ["catalog_listing", { exactModelId: "gemini-2.5-flash", listed: true }],
+        ["pricing", { exactModelId: "gemini-2.5-flash", status: "unknown" }],
+        ["lifecycle", { exactModelId: "gemini-2.5-flash", status: "unknown" }],
+      ]],
+      ["gemini-3.8-flash", [
+        ["catalog_listing", { exactModelId: "gemini-3.8-flash", listed: true, publicDocsMentioned: true }],
+        ["pricing", { exactModelId: "gemini-3.8-flash", classification: "free_tier", publishedFreeTier: true }],
+        ["lifecycle", { exactModelId: "gemini-3.8-flash", status: "current" }],
+      ]],
     ] as const) {
-      insertEvidence.run(
-        "gemini-2.5-flash__google",
-        key,
-        JSON.stringify(value),
-        observedAt,
-        SIX_HOURS,
-      );
+      for (const [key, value] of claims) {
+        insertEvidence.run(
+          `${modelId}__google`,
+          key,
+          JSON.stringify(value),
+          observedAt,
+          SIX_HOURS,
+        );
+      }
     }
     fixtureDb.close();
 
@@ -292,6 +306,8 @@ describe("standalone collector freshness checker", () => {
     const google = provider(report, "google");
     expect(google.runAssessment).toBe("healthy");
     expect(google.evidence.explicitUnknowns).toBe(2);
+    expect(google.evidence.checkedClaims).toBe(6);
+    expect(google.issues).toEqual([]);
 
     const cli = spawnSync(
       process.execPath,
@@ -300,7 +316,7 @@ describe("standalone collector freshness checker", () => {
     );
     expect(cli.status, "freshness CLI exits successfully for fixture").toBe(0);
     expect(JSON.parse(cli.stdout).providers.find((item: { id: string }) => item.id === "google"))
-      .toMatchObject({ runAssessment: "healthy", state: "healthy" });
+      .toMatchObject({ runAssessment: "healthy", state: "healthy", evidence: { checkedClaims: 6 } });
 
     const readOnlyDb = openReadOnlyFreshnessDatabase(databasePath);
     try {

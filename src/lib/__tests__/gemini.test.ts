@@ -215,6 +215,21 @@ describe("Gemini exact-ID official evidence parsing", () => {
       pricingModelId: null,
     });
     expect(result.evidenceByModelId.get("gemini-3.5-flash")?.evaluatedClaims.pricing).toBe(true);
+
+    expect(result.evidenceByModelId.get("gemini-3.8-flash")).toMatchObject({
+      exactModelId: "gemini-3.8-flash",
+      apiCatalogListed: false,
+      publicDocsMentioned: true,
+      evaluatedClaims: { catalogListing: true, pricing: true, lifecycle: true },
+      pricing: {
+        status: "free",
+        pricingModelId: "gemini-3.8-flash",
+        basis: "exact_id",
+        input: "Free of charge",
+        output: "Free of charge",
+      },
+      lifecycle: { status: "current" },
+    });
   });
 
   it("does not evaluate claim absence from short or structurally incomplete docs", () => {
@@ -264,6 +279,15 @@ describe("Gemini exact-ID official evidence parsing", () => {
     )).toMatchObject({
       status: "deprecated_alias",
       replacementModelId: "gemini-3.6-flash",
+    });
+    expect(parseGeminiPricing(
+      "gemini-3.7-flash",
+      docs.pricingMarkdown,
+      docs.deprecationsMarkdown,
+    )).toMatchObject({
+      status: "unknown",
+      pricingModelId: null,
+      basis: null,
     });
   });
 
@@ -748,7 +772,7 @@ describe("Gemini official evidence refresh", () => {
     const oldCatalogUrl = "https://ai.google.dev/gemini-api/docs/models";
     const pricingUrlOwnerId = "src-existing-pricing-owner";
     const oldHistoryId = "legacy-gemini-pricing-history";
-    const oldTpmByModel: Record<(typeof GEMINI_EVIDENCE_MODEL_IDS)[number], number> = {
+    const oldTpmByModel: Record<(typeof GEMINI_EVIDENCE_MODEL_IDS)[number], number | null> = {
       "gemini-2.5-flash": 3_000_000,
       "gemini-2.5-flash-lite": 10_000_000,
       "gemini-2.5-pro": 5_000_000,
@@ -757,6 +781,7 @@ describe("Gemini official evidence refresh", () => {
       "gemini-3.5-flash-lite": 10_000_000,
       "gemini-3.6-flash": 3_000_000,
       "gemini-3.7-flash": 3_000_000,
+      "gemini-3.8-flash": null,
     };
 
     for (const modelId of GEMINI_EVIDENCE_MODEL_IDS) {
@@ -935,7 +960,7 @@ describe("Gemini official evidence refresh", () => {
     });
   });
 
-  it("records current exact-ID catalog, pricing, and lifecycle evidence for all eight routes", async () => {
+  it("records current exact-ID catalog, pricing, and lifecycle evidence for all nine routes", async () => {
     const now = new Date("2026-12-06T12:00:00.000Z");
     const report = await runGeminiCollector({
       apiKey: "mock-key",

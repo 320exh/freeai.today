@@ -141,9 +141,9 @@ function getGeminiRunClaimCoverage(
 
 /**
  * Returns the most recent freshness checkpoint per collector. For Gemini, the
- * latest run is current only when all 24 exact-ID claims were written with
- * evaluated payloads inside that run's timestamps. An explicitly evaluated
- * `unknown` value counts as a claim; a retained older row does not.
+ * latest run is current only when every configured exact-ID claim was written
+ * with an evaluated payload inside that run's timestamps. An explicitly
+ * evaluated `unknown` value counts as a claim; a retained older row does not.
  */
 export function getLatestCollectorFreshness(): LatestCollectorFreshness[] {
   const db = getDb();
