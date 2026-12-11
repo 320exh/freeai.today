@@ -113,6 +113,31 @@ test("Groq provider limits are scoped to models and the organization", async ({ 
   await expect(page.getByRole("table").getByRole("link").first()).toHaveAttribute("href", /^\/models\//);
 });
 
+test("Groq model-route limits link published and organization-specific guidance", async ({ page }) => {
+  await page.goto("/models/llama-3.3-70b");
+
+  const routeCards = page.locator("ol.sheet.ruled > li");
+  const groqRoute = routeCards.filter({ has: page.locator('a[href="/providers/groq"]') });
+  const togetherRoute = routeCards.filter({ has: page.locator('a[href="/providers/together"]') });
+  const limitNote = groqRoute.locator("#groq-route-limit-context");
+
+  await expect(groqRoute).toHaveCount(1);
+  await expect(limitNote).toContainText("Published Free Plan limits vary by model.");
+  await expect(limitNote).toContainText("your organization’s actual limits are shown in the");
+  await expect(limitNote.getByRole("link", { name: "official rate-limit table" }))
+    .toHaveAttribute("href", "https://console.groq.com/docs/rate-limits");
+  await expect(limitNote.getByRole("link", { name: "Groq Console" }))
+    .toHaveAttribute("href", "https://console.groq.com/settings/limits");
+
+  await expect(groqRoute).toContainText("14,400 req/day");
+  await expect(groqRoute).toContainText("14,400 requests/day");
+  await expect(groqRoute).toContainText("30/min");
+  await expect(groqRoute).toContainText("Unknown (not confirmed)");
+
+  await expect(togetherRoute).toHaveCount(1);
+  await expect(togetherRoute.locator("#groq-route-limit-context")).toHaveCount(0);
+});
+
 test("model filter survives a round-trip through the URL", async ({ page }) => {
   await page.goto("/models");
 

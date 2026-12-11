@@ -388,6 +388,27 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                     {a.dataOrigin && <Field label="Data origin" value={a.dataOrigin === "seed" ? "Demo seed" : a.dataOrigin === "production" ? "Verified" : a.dataOrigin === "user_report" ? "User report" : "Live collector"} />}
                   </dl>
 
+                  {p.id === "groq" &&
+                    (a.dailyLimit != null ||
+                      a.freeQuotaValue != null ||
+                      a.rateLimitRpm != null ||
+                      a.rateLimitTpm != null) && (
+                      <p
+                        id="groq-route-limit-context"
+                        className="pl-[19px] text-[11.5px] text-[var(--fg-dim)] leading-relaxed"
+                      >
+                        Published Free Plan limits vary by model. See Groq’s{" "}
+                        <ExternalLink href="https://console.groq.com/docs/rate-limits">
+                          official rate-limit table
+                        </ExternalLink>
+                        ; your organization’s actual limits are shown in the{" "}
+                        <ExternalLink href="https://console.groq.com/settings/limits">
+                          Groq Console
+                        </ExternalLink>
+                        .
+                      </p>
+                    )}
+
                   <div className="pl-[19px] flex flex-col gap-2">
                     {(claimEvidence.length > 0 || p.id === "sambanova") && (
                       <div className="notice flex flex-col gap-2" data-tone={freshness === "likely" ? "info" : "warn"}>
