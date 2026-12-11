@@ -65,6 +65,12 @@ verification history. Response includes a `score` breakdown (`scoreModel`) and `
 
 Paginated provider list (with free-model counts).
 
+The provider-level `dailyRequestLimit` is a summary, not a per-model limit or an organization's
+configured quota. For example, Groq's `dailyRequestLimit: 14400` is a provider summary. To get
+FreeAI.today's recorded Free Plan limit for a specific model, call `GET /api/models/{id}` with
+the exact model ID and inspect its Groq entry in `routes[]` (`dailyLimit`). For Groq's actual
+organization-specific limits, use the [Groq Console Limits page](https://console.groq.com/settings/limits).
+
 ## GET /api/providers/[id]/free-models
 
 Free models available through one provider, each with `freshness` and `sources`.
