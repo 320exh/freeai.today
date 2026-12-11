@@ -96,7 +96,7 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
       )}
 
       {p.id === "openrouter" && (
-        <div className="notice" data-tone="info">
+        <div id="openrouter-free-request-limits" className="notice" data-tone="info">
           <span className="eyebrow block mb-1 tone-text">OpenRouter free request limits</span>
           <p>
             OpenRouter’s platform limits for applicable model IDs ending in <code>:free</code> are 20 requests per minute and 50 per day below $10 in lifetime credit purchases, or 1,000 per day at $10 or more. OpenRouter currently grants the higher daily tier starting at $9 to absorb rounding and top-up fees. These caps apply across free variants, not as a separate quota per model, and do not show a visitor’s remaining allowance. The documentation scopes these limits to <code>:free</code> IDs; this note makes no claim about <code>openrouter/free</code>.

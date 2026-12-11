@@ -1,11 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
+import ModelPage from "@/app/(app)/models/[...id]/page";
 import ProviderPage from "@/app/(app)/providers/[id]/page";
-import { resetDb } from "@/lib/db";
+import { getDb, resetDb } from "@/lib/db";
+import { seedDatabase } from "@/lib/seed";
 
 beforeEach(() => {
   resetDb();
 });
+
+function addModelRoute(modelId: string, providerId: string): void {
+  const db = getDb();
+  db.prepare("INSERT INTO models (id, name, provider_id) VALUES (?, ?, ?)").run(
+    modelId,
+    modelId,
+    providerId,
+  );
+  db.prepare(
+    "INSERT INTO availability (id, model_id, provider_id, access_type, status) VALUES (?, ?, ?, ?, 'available')",
+  ).run(
+    `${modelId}__${providerId}`,
+    modelId,
+    providerId,
+    providerId === "openrouter" ? "free_through_aggregator" : "free_tier",
+  );
+}
+
+async function renderModelDetail(modelId: string): Promise<string> {
+  return renderToStaticMarkup(
+    await ModelPage({ params: Promise.resolve({ id: modelId.split("/") }) }),
+  );
+}
 
 describe("OpenRouter free request limits note", () => {
   it("explains platform-wide free-variant limits without implying per-model quotas or openrouter/free coverage", async () => {
@@ -14,6 +39,7 @@ describe("OpenRouter free request limits note", () => {
     );
 
     expect(html).toContain("OpenRouter free request limits");
+    expect(html).toContain('id="openrouter-free-request-limits"');
     expect(html).toContain("20 requests per minute");
     expect(html).toContain("50 per day below $10 in lifetime credit purchases");
     expect(html).toContain("1,000 per day at $10 or more");
@@ -31,5 +57,30 @@ describe("OpenRouter free request limits note", () => {
     );
 
     expect(html).not.toContain("OpenRouter free request limits");
+  });
+
+  it("links only OpenRouter :free routes to the matching provider note anchor", async () => {
+    seedDatabase();
+    const openRouterFreeId = "openrouter__author/free-model:free";
+    const freeRouterId = "openrouter__openrouter/free";
+    const otherProviderFreeId = "google__author/other-model:free";
+    addModelRoute(openRouterFreeId, "openrouter");
+    addModelRoute(freeRouterId, "openrouter");
+    addModelRoute(otherProviderFreeId, "google");
+
+    const eligible = await renderModelDetail(openRouterFreeId);
+    expect(eligible).toContain("See OpenRouter’s shared free request limits");
+    expect(eligible).toContain('href="/providers/openrouter#openrouter-free-request-limits"');
+
+    const freeRouter = await renderModelDetail(freeRouterId);
+    expect(freeRouter).not.toContain("See OpenRouter’s shared free request limits");
+
+    const otherProvider = await renderModelDetail(otherProviderFreeId);
+    expect(otherProvider).not.toContain("See OpenRouter’s shared free request limits");
+
+    const providerPage = renderToStaticMarkup(
+      await ProviderPage({ params: Promise.resolve({ id: "openrouter" }) }),
+    );
+    expect(providerPage).toContain('id="openrouter-free-request-limits"');
   });
 });

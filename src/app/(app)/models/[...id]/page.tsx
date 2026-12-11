@@ -278,6 +278,15 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                 a.inputPricePerMillion,
                 a.outputPricePerMillion,
               );
+              const openRouterFreeLimitsLink =
+                p.id === "openrouter" &&
+                a.accessType === "free_through_aggregator" &&
+                a.modelId.endsWith(":free")
+                  ? {
+                      href: "/providers/openrouter#openrouter-free-request-limits",
+                      label: "See OpenRouter’s shared free request limits",
+                    }
+                  : undefined;
               const sambaNovaClaimLabels = [
                 ["catalog_listing", "Account-scoped catalog listing"],
                 ["free_plan_inclusion", "Published Free Tier inclusion and limits"],
@@ -346,6 +355,7 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                           : formatQuota(a)
                       }
                       warn={p.id === "sambanova" && a.dataOrigin !== "production"}
+                      link={openRouterFreeLimitsLink}
                     />
                     <Field
                       label="Rate limit"
@@ -895,12 +905,28 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
   );
 }
 
-function Field({ label, value, warn }: { label: string; value: string; warn?: boolean }) {
+function Field({
+  label,
+  value,
+  warn,
+  link,
+}: {
+  label: string;
+  value: string;
+  warn?: boolean;
+  link?: { href: string; label: string };
+}) {
   return (
     <div className="flex flex-col gap-0.5 min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
       <dd className={`text-[12.5px] break-words ${warn ? "tone-text" : "text-[var(--fg)]"}`} data-tone={warn ? "warn" : undefined}>
         {value}
+        {link && (
+          <>
+            {" "}
+            <Link href={link.href} className="link">{link.label}</Link>
+          </>
+        )}
       </dd>
     </div>
   );
