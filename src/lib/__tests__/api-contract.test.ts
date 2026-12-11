@@ -331,6 +331,15 @@ describe("public API OpenAPI contract", () => {
     expect(errors).toEqual([]);
   });
 
+  it("documents the strict model-wide no-payment-method filter rule", () => {
+    const operation = openapi.paths["/models/free"]?.get;
+    const noPayment = operation?.parameters?.find((parameter) => parameter.name === "noPayment");
+
+    expect(noPayment?.description).toContain("every active free-access route evaluated for that model");
+    expect(noPayment?.description).toContain("known payment-method requirement of `not_required`");
+    expect(noPayment?.description).toContain("Any required or unknown route excludes it");
+  });
+
   it("matches real seeded responses from all six public GET endpoints", async () => {
     const freeModels = getFreeModels();
     const free = freeModels[0];

@@ -29,7 +29,11 @@ const CAPS = [
 ];
 
 const REQS = [
-  { key: "nopay", label: "No payment" },
+  {
+    key: "nopay",
+    label: "No payment method required",
+    helpText: "Routes with unknown payment requirements are excluded. Signup or an API key may still be required.",
+  },
   { key: "nosignup", label: "No signup" },
 ];
 
@@ -233,12 +237,26 @@ export function FilterBar({
         </FilterRow>
 
         <FilterRow label="Requirements">
-          <div className="grid grid-cols-2 gap-x-3">
-            {REQS.map((r) => (
-              <Toggle key={r.key} active={hasBool(r.key)} onClick={() => setBool(r.key, !hasBool(r.key))}>
-                {r.label}
-              </Toggle>
-            ))}
+          <div className="flex flex-col">
+            {REQS.map((r) => {
+              const helpId = r.helpText ? `filter-${r.key}-help` : undefined;
+              return (
+                <div key={r.key}>
+                  <Toggle
+                    active={hasBool(r.key)}
+                    onClick={() => setBool(r.key, !hasBool(r.key))}
+                    ariaDescribedBy={helpId}
+                  >
+                    {r.label}
+                  </Toggle>
+                  {r.helpText && (
+                    <p id={helpId} className="ml-7 pb-1 text-[11px] leading-snug text-[var(--fg-mute)]">
+                      {r.helpText}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <div className="grid grid-cols-2 gap-2 mt-1">
             <label className="field-label">
@@ -324,9 +342,28 @@ function FilterRow({ label, children, grid = false }: { label: string; children:
   );
 }
 
-function Toggle({ active, onClick, children, title }: { active: boolean; onClick: () => void; children: React.ReactNode; title?: string }) {
+function Toggle({
+  active,
+  onClick,
+  children,
+  title,
+  ariaDescribedBy,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+  title?: string;
+  ariaDescribedBy?: string;
+}) {
   return (
-    <button type="button" onClick={onClick} className="toggle" aria-pressed={active} title={title}>
+    <button
+      type="button"
+      onClick={onClick}
+      className="toggle"
+      aria-pressed={active}
+      aria-describedby={ariaDescribedBy}
+      title={title}
+    >
       <span className="box" aria-hidden />
       <span className="min-w-0 leading-tight">{children}</span>
     </button>
