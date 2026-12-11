@@ -89,8 +89,22 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
         </div>
         <aside className="sheet px-4 py-2 ruled self-start" aria-label="Provider facts">
           <KV label="Free models"><span className="num text-[18px] font-medium">{avail.length}</span></KV>
-          <KV label="Rate limit"><span className="num">{p.rateLimitRpm ? `${p.rateLimitRpm}/min` : "—"}</span></KV>
-          <KV label="Daily limit"><span className="num">{p.dailyRequestLimit?.toLocaleString() ?? "—"}</span></KV>
+          {p.id === "groq" ? (
+            <div id="groq-limit-scope" className="py-2 text-[12px] leading-relaxed text-[var(--fg-dim)]">
+              <p>
+                Published Free Plan limits vary by model. Your organization’s actual limits are shown in the Groq Console.
+              </p>
+              <p className="mt-1">
+                <ExternalLink href="https://console.groq.com/docs/rate-limits">Official rate-limit table</ExternalLink>
+                {" · Use the linked model pages below for recorded limits."}
+              </p>
+            </div>
+          ) : (
+            <>
+              <KV label="Rate limit"><span className="num">{p.rateLimitRpm ? `${p.rateLimitRpm}/min` : "—"}</span></KV>
+              <KV label="Daily limit"><span className="num">{p.dailyRequestLimit?.toLocaleString() ?? "—"}</span></KV>
+            </>
+          )}
           <KV label="Confidence"><ConfidenceBadge conf={p.verificationConfidence} /></KV>
           <div className="py-2 text-[11.5px] text-[var(--fg-mute)] num">verified {daysAgo(p.lastVerifiedAt)}</div>
         </aside>

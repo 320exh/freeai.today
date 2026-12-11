@@ -10,6 +10,7 @@ const PUBLIC_PAGES = [
   "/models/gpt-4o-mini",
   "/providers",
   "/providers/google",
+  "/providers/groq",
   "/harnesses",
   "/harnesses/opencode",
   "/best",
@@ -93,6 +94,24 @@ test("public APIs are accessible without preview credentials", async ({ browser 
   } finally {
     await context.close();
   }
+});
+
+test("Groq provider limits are scoped to models and the organization", async ({ page }) => {
+  await page.goto("/providers/groq");
+
+  const limits = page.locator("#groq-limit-scope");
+  await expect(limits).toBeVisible();
+  await expect(limits).toContainText("Published Free Plan limits vary by model.");
+  await expect(limits).toContainText("Your organization’s actual limits are shown in the Groq Console.");
+  await expect(limits).toContainText("Use the linked model pages below for recorded limits.");
+  await expect(limits.getByRole("link", { name: "Official rate-limit table" }))
+    .toHaveAttribute("href", "https://console.groq.com/docs/rate-limits");
+
+  const providerFacts = page.getByRole("complementary", { name: "Provider facts" });
+  await expect(providerFacts.getByText("Rate limit", { exact: true })).toHaveCount(0);
+  await expect(providerFacts.getByText("Daily limit", { exact: true })).toHaveCount(0);
+  await expect(providerFacts.getByText("14,400", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("table").getByRole("link").first()).toHaveAttribute("href", /^\/models\//);
 });
 
 test("model filter survives a round-trip through the URL", async ({ page }) => {
