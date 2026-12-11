@@ -25,7 +25,7 @@ Query params:
 - `limit` (1–200, default 50), `offset` (default 0)
 - `access` — comma-separated `AccessType` values (e.g. `completely_free,free_tier,direct_api,free_through_aggregator`)
 - `verified` — `true` to require `verification_confidence = 'verified'`
-- `noCard` — `true` to exclude models that require a payment method
+- `noPayment` — `true` includes a model only if every active free-access route evaluated for that model has a known payment-method requirement of `not_required`. Any required or unknown route excludes the model. Signup and API-key requirements are separate. `noCard` is a legacy alias.
 - `harness` — harness id; only models compatible with it
 - `provider` — provider id
 - `q` — free-text search
@@ -54,7 +54,7 @@ Each `ModelView` includes `routes`, each route carrying `availability`, `provide
 - `collection_mode=seed` — curated demo/seed data (data_origin is seed)
 - `data_origin=seed` encompasses both curated seed and frozen collector fallback rows; use `collection_mode` to distinguish them.
 
-Aliases: `verified=1` is accepted as `verified=true`; `noCard=1` as `noCard=true`.
+Aliases: `verified=1` is accepted as `verified=true`; `noCard=1` is accepted as the legacy alias for `noPayment=true`.
 
 ## GET /api/models/[id]
 

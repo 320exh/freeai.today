@@ -108,6 +108,52 @@ test("model filter survives a round-trip through the URL", async ({ page }) => {
   await expect(search).toHaveValue("GPT-4o mini");
 });
 
+test("payment-method filter wording and behavior work on desktop and mobile", async ({ browser }) => {
+  const viewports = [
+    { name: "desktop", width: 1280, height: 900 },
+    { name: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+  ] as const;
+
+  for (const viewport of viewports) {
+    const context = await browser.newContext({
+      viewport: { width: viewport.width, height: viewport.height },
+      ...("isMobile" in viewport ? { isMobile: viewport.isMobile, hasTouch: viewport.hasTouch } : {}),
+    });
+
+    try {
+      const page = await context.newPage();
+      await page.goto("/free?provider=openrouter");
+
+      if (viewport.name === "mobile") {
+        await page.getByRole("button", { name: "Show filters" }).click();
+      }
+
+      const noPayment = page.getByRole("button", {
+        name: "No payment method required",
+        exact: true,
+      });
+      await expect(noPayment).toBeVisible();
+      await expect(noPayment).toHaveAttribute("aria-describedby", "filter-nopay-help");
+      await expect(page.locator("#filter-nopay-help")).toHaveText(
+        "Routes with unknown payment requirements are excluded. Signup or an API key may still be required.",
+      );
+      await expect(page.getByRole("status")).toHaveText(/^[1-9]\d* free routes match$/);
+
+      const apiResponse = await page.request.get(
+        new URL("/api/models/free?provider=openrouter&noPayment=true", page.url()).toString(),
+      );
+      expect(apiResponse.status()).toBe(200);
+      expect(((await apiResponse.json()) as { count: number }).count).toBe(0);
+
+      await noPayment.click();
+      await expect.poll(() => new URL(page.url()).searchParams.get("nopay")).toBe("1");
+      await expect(page.getByRole("status")).toHaveText("0 free routes match");
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test("model comparison selection is shareable", async ({ page }) => {
   await page.goto("/compare");
 

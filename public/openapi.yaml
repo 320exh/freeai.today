@@ -180,7 +180,7 @@
           {
             "name": "noPayment",
             "in": "query",
-            "description": "Require a known, evidenced no-payment-method route. `noCard` is a legacy alias.",
+            "description": "When true, include a model only if every active free-access route evaluated for that model has a known payment-method requirement of `not_required`. Any required or unknown route excludes it. Signup and API-key requirements are separate. `noCard` is a legacy alias.",
             "schema": {
               "type": "boolean"
             }
