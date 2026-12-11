@@ -10,7 +10,6 @@ const PUBLIC_PAGES = [
   "/models/gpt-4o-mini",
   "/providers",
   "/providers/google",
-  "/providers/groq",
   "/harnesses",
   "/harnesses/opencode",
   "/best",
