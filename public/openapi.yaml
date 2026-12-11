@@ -1294,7 +1294,8 @@
             "$ref": "#/components/schemas/NullableInteger"
           },
           "dailyRequestLimit": {
-            "$ref": "#/components/schemas/NullableInteger"
+            "$ref": "#/components/schemas/NullableInteger",
+            "description": "Provider-level summary value; it does not guarantee this limit for every model or describe an organization's configured limits. For Groq, 14400 is a provider summary. For a model's recorded Free Plan limit, use that exact model's routes[].dailyLimit in GET /api/models/{id}; for your organization's actual Groq limits, see https://console.groq.com/settings/limits."
           },
           "monthlyTokenLimit": {
             "$ref": "#/components/schemas/NullableInteger"
