@@ -57,6 +57,17 @@ describe("seedDatabase is non-destructive (H1)", () => {
     expect(count("availability")).toBeGreaterThan(0);
   });
 
+  it("seeds the Groq pricing source with model-specific limit guidance", () => {
+    const row = db
+      .prepare("SELECT claim_supported FROM sources WHERE id = ?")
+      .get("src-groq-pricing") as { claim_supported: string } | undefined;
+
+    expect(row?.claim_supported).toBe(
+      "Groq Free Plan limits vary by model; consult the official rate-limit table and individual model pages for recorded limits.",
+    );
+    expect(row?.claim_supported).not.toContain("14,400");
+  });
+
   it("keeps demo availability inactive when seeding a production database", () => {
     resetDb();
 
