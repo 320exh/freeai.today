@@ -33,6 +33,24 @@ async function renderModelDetail(modelId: string): Promise<string> {
 }
 
 describe("OpenRouter free request limits note", () => {
+  it("links the OpenRouter Free plan payment badge to official pricing without changing other providers", async () => {
+    const openRouter = renderToStaticMarkup(
+      await ProviderPage({ params: Promise.resolve({ id: "openrouter" }) }),
+    );
+    const linkedBadge = openRouter.match(
+      /<a href="https:\/\/openrouter\.ai\/pricing"[^>]*>[\s\S]*?<\/a>/,
+    )?.[0];
+
+    expect(linkedBadge).toContain("Free plan: no payment method required");
+    expect(openRouter).not.toContain("No card required");
+
+    const otherProvider = renderToStaticMarkup(
+      await ProviderPage({ params: Promise.resolve({ id: "google" }) }),
+    );
+    expect(otherProvider).toContain("No card required");
+    expect(otherProvider).not.toContain("Free plan: no payment method required");
+  });
+
   it("explains platform-wide free-variant limits without implying per-model quotas or openrouter/free coverage", async () => {
     const html = renderToStaticMarkup(
       await ProviderPage({ params: Promise.resolve({ id: "openrouter" }) }),
