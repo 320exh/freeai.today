@@ -29,6 +29,7 @@ class RunnerIsolationTests(unittest.TestCase):
         )
         joined = " ".join(command)
         self.assertIn("--pull=never", command)
+        self.assertIn("--interactive", command)
         self.assertIn("--network=none", command)
         self.assertIn("--read-only", command)
         self.assertIn("--cap-drop=ALL", command)
