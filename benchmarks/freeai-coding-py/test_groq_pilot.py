@@ -176,6 +176,22 @@ class GroqPilotClientTests(unittest.TestCase):
         self.assertIsNone(quota.code)
         self.assertIsNone(limited.code)
 
+    def test_server_failure_is_a_provider_status_not_a_code_failure(self) -> None:
+        result = groq_pilot._completion_request(
+            "openai/gpt-oss-20b",
+            "Task.",
+            TEST_API_KEY,
+            opener=lambda *_args, **_kwargs: FakeResponse(
+                fixture_payload("provider_500.json"),
+                status=500,
+            ),
+            now=1_000,
+        )
+        self.assertEqual(result.status, "provider_failure")
+        self.assertTrue(result.retriable)
+        self.assertEqual(result.http_status, 500)
+        self.assertIsNone(result.code)
+
     def test_truncated_completion_is_separate_from_candidate_test_failures(self) -> None:
         result = groq_pilot._completion_request(
             "openai/gpt-oss-120b",

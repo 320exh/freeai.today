@@ -106,9 +106,9 @@ Run this from the repository root. The key is entered into the masked prompt,
 not chat, a command argument, a file, or the production server. The result
 directory must already exist and must be outside the repository. The command
 creates `groq-coding-pilot-results.state.json` and
-`groq-coding-pilot-results-work` next to the result; the state/work directory
-contains generated candidate code for local resume, but not the key. Do not send
-those files for review.
+`groq-coding-pilot-results-work` next to the result, plus a sibling `.lock` file
+to serialize runs. The state/work directory contains generated candidate code
+for local resume, but not the key. Do not send those files for review.
 
 If the process stops, re-enter the key with the same masked prompt and rerun the
 same command/output path to resume. Completed task responses are not resent.
