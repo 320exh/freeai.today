@@ -1,0 +1,27 @@
+{
+  "suite_id": "freeai-coding-py",
+  "suite_version": "1.0.0",
+  "routes": [
+    {
+      "route_id": "openai/gpt-oss-120b__groq",
+      "provider_id": "groq",
+      "provider_model_id": "openai/gpt-oss-120b",
+      "catalog_model_id": "openai/gpt-oss-120b",
+      "label": "Groq · openai/gpt-oss-120b"
+    },
+    {
+      "route_id": "openrouter__google/gemma-4-31b-it:free__openrouter",
+      "provider_id": "openrouter",
+      "provider_model_id": "google/gemma-4-31b-it:free",
+      "catalog_model_id": "openrouter__google/gemma-4-31b-it:free",
+      "label": "OpenRouter · google/gemma-4-31b-it:free"
+    },
+    {
+      "route_id": "openrouter__recursive/flint-v1.1:free__openrouter",
+      "provider_id": "openrouter",
+      "provider_model_id": "recursive/flint-v1.1:free",
+      "catalog_model_id": "openrouter__recursive/flint-v1.1:free",
+      "label": "OpenRouter · recursive/flint-v1.1:free"
+    }
+  ]
+}

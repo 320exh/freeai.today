@@ -1,0 +1,19 @@
+{
+  "valid_routes": [
+    {
+      "route_id": "openai/gpt-oss-120b__groq",
+      "provider_id": "groq",
+      "provider_model_id": "openai/gpt-oss-120b"
+    },
+    {
+      "route_id": "openrouter__google/gemma-4-31b-it:free__openrouter",
+      "provider_id": "openrouter",
+      "provider_model_id": "google/gemma-4-31b-it:free"
+    }
+  ],
+  "attempt_count": 3,
+  "all_pass": true,
+  "access_failure_status": "authentication_failure",
+  "missing_task_id": "bounded_lru_cache",
+  "wrong_provider_id": "openrouter"
+}
