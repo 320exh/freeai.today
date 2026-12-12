@@ -88,4 +88,4 @@ The runner executes candidate files only in a no-network Docker container with a
 
 ## Release and PR readiness
 
-The focused website changes are separated conceptually into (1) documented coding-use evidence, (2) eligible external citations, and (3) the offline pilot. No PR was opened because this workspace has uncommitted changes and no commits were authorized. Preserve `AGENTS.md`'s existing local edit and untracked `opencode.jsonc`; neither is part of the proposed feature PRs.
+The implementation is split into focused PRs: exact-route coding-use documentation (#33), the rights-cleared Gemma citation (#34), and the offline pilot (#35). This review note and the decision-making rule are recorded in #36. The unrelated local `opencode.jsonc` remains outside these PRs.
