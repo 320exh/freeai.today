@@ -64,6 +64,7 @@ def build_docker_command(
         "run",
         "--pull=never",
         "--rm",
+        "--interactive",
         "--network=none",
         "--read-only",
         "--memory=256m",
