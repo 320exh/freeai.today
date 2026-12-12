@@ -84,7 +84,9 @@ Example Windows PowerShell setup (PowerShell with `Read-Host -MaskInput`):
 ```powershell
 $image = 'python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
 docker pull $image
+if ($LASTEXITCODE -ne 0) { throw 'Could not cache the pinned sandbox image.' }
 docker image inspect --format '{{.Id}}' $image
+if ($LASTEXITCODE -ne 0) { throw 'Pinned sandbox image is not available locally.' }
 
 $output = Join-Path $env:USERPROFILE 'Documents\groq-coding-pilot-results.json'
 $secureKey = Read-Host -Prompt 'Groq API key' -MaskInput
