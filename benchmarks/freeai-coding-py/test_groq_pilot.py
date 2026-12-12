@@ -110,6 +110,7 @@ class GroqPilotClientTests(unittest.TestCase):
         self.assertEqual(captured["authorization"], f"Bearer {TEST_API_KEY}")
         self.assertEqual(captured["timeout"], groq_pilot.REQUEST_TIMEOUT_SECONDS)
         self.assertEqual(captured["body"]["model"], "openai/gpt-oss-120b")
+        self.assertEqual(captured["body"]["n"], 1)
         self.assertEqual(captured["body"]["max_completion_tokens"], 3072)
         self.assertEqual(captured["body"]["reasoning_effort"], "high")
         self.assertIs(captured["body"]["include_reasoning"], False)
@@ -119,7 +120,6 @@ class GroqPilotClientTests(unittest.TestCase):
             captured["body"]["response_format"]["type"],
             "json_schema",
         )
-        self.assertNotIn("n", captured["body"])
         self.assertNotIn("reasoning_format", captured["body"])
         self.assertEqual(result.prompt_tokens, 211)
         self.assertEqual(result.completion_tokens, 24)

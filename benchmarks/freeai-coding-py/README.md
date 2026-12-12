@@ -43,9 +43,9 @@ success or a benchmark result.
 The pilot is deliberately restricted to the two exact Groq model IDs
 `openai/gpt-oss-120b` and `openai/gpt-oss-20b`. It runs all 10 tasks with three
 planned completion requests per model before any retries (30 total per model).
-Groq settings are fixed at `reasoning_effort=high`, `include_reasoning=false`,
-`temperature=1`, `top_p=1`, strict JSON-schema output, and
-`max_completion_tokens=3072`. A response with `finish_reason=length`, provider
+Groq settings are fixed at `n=1`, `reasoning_effort=high`,
+`include_reasoning=false`, `temperature=1`, `top_p=1`, strict JSON-schema output,
+and `max_completion_tokens=3072`. A response with `finish_reason=length`, provider
 errors, rate limits, quota failures, and interrupted requests are recorded
 separately from candidate-code test failures.
 

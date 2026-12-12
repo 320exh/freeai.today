@@ -194,6 +194,7 @@ def _completion_request(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task_prompt},
         ],
+        "n": 1,
         "max_completion_tokens": MAX_COMPLETION_TOKENS,
         "reasoning_effort": "high",
         "include_reasoning": False,
@@ -311,6 +312,7 @@ def _protocol(image: str, image_id: str, max_requests_total: int) -> dict[str, A
         },
         "routes": list(ROUTES),
         "model_settings": {
+            "n": 1,
             "max_completion_tokens": MAX_COMPLETION_TOKENS,
             "reasoning_effort": "high",
             "include_reasoning": False,
@@ -323,6 +325,7 @@ def _protocol(image: str, image_id: str, max_requests_total: int) -> dict[str, A
             "max_requests_per_model": MAX_REQUESTS_PER_MODEL,
             "max_requests_per_task": MAX_REQUESTS_PER_TASK,
             "reserved_input_tokens_per_request": RESERVED_INPUT_TOKENS,
+            "input_formatting_overhead_tokens": INPUT_FORMATTING_OVERHEAD_TOKENS,
             "reserved_completion_tokens_per_request": MAX_COMPLETION_TOKENS,
             "reserved_tokens_per_request": RESERVED_TOKENS_PER_REQUEST,
             "max_reserved_tokens_per_model": (
