@@ -597,9 +597,14 @@ ssh freemodelwatch 'curl -sS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3
 ```
 
 Expect HTTP 401. For the positive broker read check, use the already-approved Windows broker
-tool/client to GET `https://freeai.today/api/verification-queue` with its existing authorization.
-Do not export, copy, paste, log, or transfer the bearer token to SSH, a shell, or chat; confirm
-the HTTP 200 status without displaying the queue body. The application marks this response
+tool/client: in the same OpenCode session, use the `freeai-admin` MCP server and call its
+read-only `freeai-admin_get_verification_queue` operation once. It uses the existing broker
+authorization; do not manually construct a request. A pass is a successful authenticated read
+(HTTP 200), with no need to inspect or reproduce the returned queue contents. Do not export,
+copy, paste, log, or transfer the bearer token to SSH, a shell, or chat. Record the release SHA
+and that the authenticated read passed, without its response body. If the MCP server or
+operation is unavailable, or the call fails, record the exact blocker/error with the release
+SHA; do not substitute a manual bearer-token request. The application marks this response
 `Cache-Control: no-store`; the broker client may not expose the raw response header. Broker
 access remains read-only, and owner Basic Auth remains independent.
 
