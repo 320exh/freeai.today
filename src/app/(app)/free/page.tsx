@@ -70,8 +70,13 @@ export default async function FreePage({
   const expiringDays = filters.expiring;
   const allRoutes = buildFreeAccessRoutes();
   let routes = filterFreeAccessRoutes(allRoutes, filters);
+  const sort = get("sort");
   routes = routes.sort(expiringDays === undefined
-    ? (a, b) => b.qualityScore.total - a.qualityScore.total
+    ? sort === "coding"
+      ? (a, b) =>
+          (b.codingCapability ?? 0) - (a.codingCapability ?? 0) ||
+          b.qualityScore.total - a.qualityScore.total
+      : (a, b) => b.qualityScore.total - a.qualityScore.total
     : (a, b) => compareExpirationDates(a.expiresAt, b.expiresAt) || a.routeId.localeCompare(b.routeId));
 
   const providers = getAllProviders();
@@ -117,6 +122,12 @@ export default async function FreePage({
               }
             >
               No free routes match these filters.
+              {filters.coding && (
+                <span className="block mt-2">
+                  With Coding selected, only routes whose model has a recorded coding score of 4/5 or higher can match.
+                  A missing score does not establish whether a model can code.
+                </span>
+              )}
             </EmptyState>
           ) : (
             <ol className="sheet ruled overflow-hidden">
