@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { JsonLd } from "@/components/JsonLd";
+import { ExternalBenchmarkCitations } from "@/components/ExternalBenchmarkCitations";
 import { getModelView, getAllProviders, getVerificationHistory, getCrossProviderRoutes, freeRoutePriceLabel, reportedTokenPriceLabel } from "@/lib/queries";
 import { isIndexableModelView } from "@/lib/seo";
 import { buildDetailSocialMetadata } from "@/lib/social";
@@ -210,6 +211,8 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
           )}
         </header>
       </div>
+
+      <ExternalBenchmarkCitations modelId={m.id} />
 
       <section className="flex flex-col gap-3">
         {archivedAlias ? (
