@@ -118,11 +118,31 @@ describe("external benchmark citations", () => {
     expect(flintDetail).not.toContain("SWE-bench Verified");
 
     const groqDetail = await renderModelDetail("openai/gpt-oss-120b");
-    expect(groqDetail).not.toContain("External benchmark citations");
-    expect(groqDetail).not.toContain("62.4%");
+    expect(groqDetail).toContain("External benchmark citations");
+    expect(groqDetail).toContain("SWE-bench Verified");
+    expect(groqDetail).toContain("62.4%");
+    expect(groqDetail).toContain("pass@1");
+    expect(groqDetail).toContain("high reasoning");
+    expect(groqDetail).toContain("OpenAI gpt-oss-120b");
+    expect(groqDetail).toContain("Model + harness");
+    expect(groqDetail).toContain("fixed subset of 477 verified tasks");
+    expect(groqDetail).toContain("not the evaluation date");
+    expect(groqDetail).toContain("dataset commit/version");
+    expect(groqDetail).toContain("exact GPT-OSS tool/harness settings");
+    expect(groqDetail).toContain("not a Groq route result");
+    expect(groqDetail).toContain("https://arxiv.org/abs/2508.10925");
+    expect(groqDetail).toContain("CC BY 4.0");
+    expect(groqDetail).toContain("https://creativecommons.org/licenses/by/4.0/");
+    expect(groqDetail).not.toContain("60.7%");
 
-    const unsupportedGroqDetail = await renderModelDetail("openai/gpt-oss-20b");
-    expect(unsupportedGroqDetail).not.toContain("External benchmark citations");
-    expect(unsupportedGroqDetail).not.toContain("60.7%");
+    const groq20bDetail = await renderModelDetail("openai/gpt-oss-20b");
+    expect(groq20bDetail).toContain("External benchmark citations");
+    expect(groq20bDetail).toContain("SWE-bench Verified");
+    expect(groq20bDetail).toContain("60.7%");
+    expect(groq20bDetail).toContain("OpenAI gpt-oss-20b");
+    expect(groq20bDetail).toContain("Model + harness");
+    expect(groq20bDetail).toContain("fixed subset of 477 verified tasks");
+    expect(groq20bDetail).toContain("CC BY 4.0");
+    expect(groq20bDetail).not.toContain("62.4%");
   });
 });

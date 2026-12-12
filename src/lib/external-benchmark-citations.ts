@@ -41,6 +41,40 @@ const EXTERNAL_BENCHMARK_CITATIONS: Readonly<
       sourceLicenseUrl: "https://creativecommons.org/licenses/by/4.0/",
     },
   ],
+  "openai/gpt-oss-120b": [
+    {
+      catalogModelId: "openai/gpt-oss-120b",
+      evaluatedModel: "OpenAI gpt-oss-120b",
+      benchmark: "SWE-bench Verified",
+      score: "62.4%",
+      metric: "pass@1 · high reasoning · default system prompt",
+      scope: "model_plus_harness",
+      harness: "OpenAI evaluation on a fixed subset of 477 verified tasks",
+      provenanceNote:
+        "OpenAI's August 2025 model card (Table 3) reports this high-reasoning pass@1 result; Section 2.6 specifies its default system prompt. It gives the 477-task subset but not the evaluation date, dataset commit/version, or exact GPT-OSS tool/harness settings. This is a publisher model-plus-harness result, not a Groq route result.",
+      sourceTitle: "gpt-oss-120b & gpt-oss-20b Model Card — OpenAI",
+      sourceUrl: "https://arxiv.org/abs/2508.10925",
+      sourceLicense: "CC BY 4.0",
+      sourceLicenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+    },
+  ],
+  "openai/gpt-oss-20b": [
+    {
+      catalogModelId: "openai/gpt-oss-20b",
+      evaluatedModel: "OpenAI gpt-oss-20b",
+      benchmark: "SWE-bench Verified",
+      score: "60.7%",
+      metric: "pass@1 · high reasoning · default system prompt",
+      scope: "model_plus_harness",
+      harness: "OpenAI evaluation on a fixed subset of 477 verified tasks",
+      provenanceNote:
+        "OpenAI's August 2025 model card (Table 3) reports this high-reasoning pass@1 result; Section 2.6 specifies its default system prompt. It gives the 477-task subset but not the evaluation date, dataset commit/version, or exact GPT-OSS tool/harness settings. This is a publisher model-plus-harness result, not a Groq route result.",
+      sourceTitle: "gpt-oss-120b & gpt-oss-20b Model Card — OpenAI",
+      sourceUrl: "https://arxiv.org/abs/2508.10925",
+      sourceLicense: "CC BY 4.0",
+      sourceLicenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+    },
+  ],
 };
 
 export function getExternalBenchmarkCitations(
