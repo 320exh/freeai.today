@@ -6,6 +6,7 @@ import { buildFreeAccessRoutes, filterFreeAccessRoutes, type RouteFilters } from
 import { FRESHNESS_EMOJI_LABEL, FRESHNESS_LABELS, PAYMENT_LABELS, daysAgo } from "@/lib/format";
 import type { AccessType, VerificationConfidence, FreshnessTier } from "@/lib/types";
 import { compareExpirationDates, parseExpiringDays } from "@/lib/expiring";
+import { CodingUseDocumentation } from "@/components/CodingUseDocumentation";
 
 export const dynamic = "force-dynamic";
 
@@ -155,6 +156,7 @@ export default async function FreePage({
                           </Signal>
                           <ConfidenceBadge conf={r.verificationConfidence} />
                         </div>
+                        <CodingUseDocumentation availabilityId={r.routeId} />
                       </div>
                     </div>
                     <div className="shrink-0 pl-[19px] sm:pl-0 flex items-baseline gap-2 sm:block sm:text-right" title="Access Quality Score">

@@ -17,6 +17,7 @@ import {
 } from "@/lib/gemini-alias-archive";
 import type { AvailabilityClaimEvidence, VerificationConfidence } from "@/lib/types";
 import { formatGeminiLifecycle, formatGeminiPricing } from "@/lib/collectors/gemini-evidence";
+import { CodingUseDocumentation } from "@/components/CodingUseDocumentation";
 
 export const dynamic = "force-dynamic";
 
@@ -387,6 +388,10 @@ export default async function ModelPage({ params }: { params: Promise<{ id: stri
                     {a.expiresAt && <Field label="Free until" value={a.expiresAt} />}
                     {a.dataOrigin && <Field label="Data origin" value={a.dataOrigin === "seed" ? "Demo seed" : a.dataOrigin === "production" ? "Verified" : a.dataOrigin === "user_report" ? "User report" : "Live collector"} />}
                   </dl>
+
+                  <div className="pl-[19px]">
+                    <CodingUseDocumentation availabilityId={a.id} />
+                  </div>
 
                   {p.id === "groq" &&
                     (a.dailyLimit != null ||
