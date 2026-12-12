@@ -13,6 +13,24 @@ permissions:
   contents: read
 
 jobs:
+  coding-pilot-offline:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline benchmark and mocked Groq client tests
+        run: python -m unittest discover -s benchmarks/freeai-coding-py -p "test_*.py"
+
   test:
     runs-on: ubuntu-latest
     permissions:

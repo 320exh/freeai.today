@@ -10,6 +10,13 @@
       "label": "Groq · openai/gpt-oss-120b"
     },
     {
+      "route_id": "openai/gpt-oss-20b__groq",
+      "provider_id": "groq",
+      "provider_model_id": "openai/gpt-oss-20b",
+      "catalog_model_id": "openai/gpt-oss-20b",
+      "label": "Groq · openai/gpt-oss-20b"
+    },
+    {
       "route_id": "openrouter__google/gemma-4-31b-it:free__openrouter",
       "provider_id": "openrouter",
       "provider_model_id": "google/gemma-4-31b-it:free",

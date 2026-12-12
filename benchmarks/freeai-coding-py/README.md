@@ -1,10 +1,10 @@
 # FreeAI.today Coding Benchmark — offline pilot
 
-`freeai-coding-py/1.0.0` is an original, offline Python 3.12 pilot. It has 10
-small coding tasks, fixed weights totaling 10,000 basis points, public examples,
-and separate evaluation-only cases. A future route run uses three independently
-sampled attempts per task. No model API client or live-inference command is
-included.
+`freeai-coding-py/1.0.0` is an original Python 3.12 benchmark with 10 coding
+tasks, fixed weights totaling 10,000 basis points, public examples, and separate
+evaluation-only cases. The default workflow remains offline. The separate
+`groq_pilot.py` command is opt-in and makes live calls only when explicitly run
+locally with `GROQ_API_KEY` set.
 
 ## Scoring
 
@@ -31,11 +31,101 @@ artifacts alone never imply that a provider route was reached.
 `routes.json` records the initial pilot routes:
 
 - `openai/gpt-oss-120b__groq`
+- `openai/gpt-oss-20b__groq`
 - `openrouter__google/gemma-4-31b-it:free__openrouter`
 - `openrouter__recursive/flint-v1.1:free__openrouter`
 
 These are catalog identities only. Their presence does not assert live inference
 success or a benchmark result.
+
+## Optional local Groq pilot
+
+The pilot is deliberately restricted to the two exact Groq model IDs
+`openai/gpt-oss-120b` and `openai/gpt-oss-20b`. It runs all 10 tasks with three
+planned completion requests per model before any retries (30 total per model).
+Groq settings are fixed at `reasoning_effort=high`, `include_reasoning=false`,
+`temperature=1`, `top_p=1`, strict JSON-schema output, and
+`max_completion_tokens=3072`. A response with `finish_reason=length`, provider
+errors, rate limits, quota failures, and interrupted requests are recorded
+separately from candidate-code test failures.
+
+Before running, check Groq's [GPT-OSS 120B model page](https://console.groq.com/docs/model/openai/gpt-oss-120b),
+[GPT-OSS 20B model page](https://console.groq.com/docs/model/openai/gpt-oss-20b),
+[reasoning documentation](https://console.groq.com/docs/reasoning),
+[structured-output documentation](https://console.groq.com/docs/structured-outputs),
+and [rate-limit documentation](https://console.groq.com/docs/rate-limits).
+They list both model IDs as active; the GPT-OSS API supports the settings used
+above. As checked on 2026-12-12, Groq's Free Plan base limits are 30 requests per
+minute, 1,000 requests per day, 8,000 tokens per minute, and 200,000 tokens per
+day. Limits are organization-level and can vary; the account's Limits page is
+authoritative. Check remaining quota for **both** models and avoid concurrent
+Groq usage before starting.
+
+The hard cap is 72 requests total, including retries, and 42 per model. The
+protocol reserves 1,536 input tokens plus the full 3,072-token completion budget
+for every request (4,608 tokens). Thus 42 calls reserve at most 193,536 tokens
+per model, below the documented 200,000-token daily limit. This leaves only
+6,464 tokens for other same-day usage on each model. Input size is checked
+using UTF-8 byte length plus a formatting margin; reported prompt usage beyond
+the reservation stops the pilot. Calls, including retries, start at least 65
+seconds apart so the full per-request token reservation stays below the
+documented TPM ceiling. These are local safety caps, not a claim that other
+account usage has been reserved.
+
+**Check the grader before spending any API quota.** The command checks that the
+digest-pinned Python 3.12 image is already local before it reads
+`GROQ_API_KEY` or sends a request. Candidate solutions run only in the existing
+no-network, read-only Docker sandbox. The Docker subprocess environment is
+sanitized so API-key/token/secret variables cannot be inherited by Docker or the
+grader. Use a disposable local VM for an actual benchmark run.
+
+Example Windows PowerShell setup (PowerShell with `Read-Host -MaskInput`):
+
+```powershell
+$image = 'python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
+docker pull $image
+docker image inspect --format '{{.Id}}' $image
+
+$output = Join-Path $env:USERPROFILE 'Documents\groq-coding-pilot-results.json'
+$secureKey = Read-Host -Prompt 'Groq API key' -MaskInput
+$secretPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+try {
+    $env:GROQ_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretPtr)
+    python .\benchmarks\freeai-coding-py\groq_pilot.py `
+        --output $output `
+        --image $image `
+        --max-requests 72
+} finally {
+    Remove-Item Env:GROQ_API_KEY -ErrorAction SilentlyContinue
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secretPtr)
+    Remove-Variable secureKey, secretPtr -ErrorAction SilentlyContinue
+}
+```
+
+Run this from the repository root. The key is entered into the masked prompt,
+not chat, a command argument, a file, or the production server. The result
+directory must already exist and must be outside the repository. The command
+creates `groq-coding-pilot-results.state.json` and
+`groq-coding-pilot-results-work` next to the result; the state/work directory
+contains generated candidate code for local resume, but not the key. Do not send
+those files for review.
+
+If the process stops, re-enter the key with the same masked prompt and rerun the
+same command/output path to resume. Completed task responses are not resent.
+Ambiguous in-flight requests are not resent automatically; after checking the
+provider/account state, `--retry-interrupted` explicitly spends another
+request slot. `--retry-failed` retries earlier provider failures only when a
+per-task and overall request slot remains. Quota failures stop the run instead
+of being retried in a loop. The persisted request count reserves each call
+before sending, so a crash cannot make the hard cap undercount.
+
+Bring back only `groq-coding-pilot-results.json` for review. It contains the
+exact suite/protocol fingerprint, request accounting, provider/grader statuses,
+per-attempt evaluation results, scores, and any permitted ranking; it omits
+candidate source, prompts, raw error bodies, and credentials. A model is scored
+only with all 10 tasks and all three complete attempts. The two models are
+ranked only if both finish under the same suite and protocol. Partial or
+non-comparable runs remain unranked.
 
 ## Isolated execution
 

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "rate_limit_exceeded",
+    "message": "Requests per minute limit reached.",
+    "type": "rate_limit_exceeded"
+  }
+}

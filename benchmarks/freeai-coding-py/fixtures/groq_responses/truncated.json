@@ -1,0 +1,15 @@
+{
+  "choices": [
+    {
+      "finish_reason": "length",
+      "message": {
+        "content": null,
+        "role": "assistant"
+      }
+    }
+  ],
+  "usage": {
+    "completion_tokens": 3072,
+    "prompt_tokens": 211
+  }
+}

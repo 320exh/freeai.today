@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from suite import (
     ATTEMPTS_PER_ROUTE,
@@ -22,6 +23,23 @@ from suite import (
 SANDBOX_PROCESS_TIMEOUT_SECONDS = 30
 PINNED_IMAGE_REFERENCE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+SENSITIVE_ENVIRONMENT_NAME = re.compile(
+    r"(?:^|_)(?:API_KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|SECRET|PASSWORD|"
+    r"CREDENTIALS?|AUTHORIZATION|BEARER)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def sandbox_subprocess_environment(
+    source: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Keep credentials out of Docker and grader subprocess environments."""
+    environment = dict(os.environ if source is None else source)
+    return {
+        name: value
+        for name, value in environment.items()
+        if not SENSITIVE_ENVIRONMENT_NAME.search(name)
+    }
 
 
 class SandboxUnavailable(RuntimeError):
@@ -88,6 +106,7 @@ def ensure_image_available(
             text=True,
             timeout=10,
             check=False,
+            env=sandbox_subprocess_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SandboxUnavailable("Docker is unavailable or timed out.") from error
@@ -147,6 +166,7 @@ def run_case(
             text=True,
             timeout=SANDBOX_PROCESS_TIMEOUT_SECONDS,
             check=False,
+            env=sandbox_subprocess_environment(),
         )
     except subprocess.TimeoutExpired:
         # This timeout can include Docker startup, so it is not a candidate score.

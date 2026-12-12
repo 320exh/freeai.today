@@ -1,0 +1,15 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "message": {
+        "content": "{\"code\":\"def solve(data):\\n    return data['value']\\n\"}",
+        "role": "assistant"
+      }
+    }
+  ],
+  "usage": {
+    "completion_tokens": 24,
+    "prompt_tokens": 211
+  }
+}

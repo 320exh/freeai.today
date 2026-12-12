@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "insufficient_quota",
+    "message": "Daily token quota exhausted.",
+    "type": "rate_limit_exceeded"
+  }
+}
