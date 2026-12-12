@@ -11,6 +11,8 @@ from runner import (
     build_docker_command,
     ensure_image_available,
     json_outputs_equal,
+    run_case,
+    sandbox_subprocess_environment,
     validate_attempt_directory,
 )
 
@@ -52,14 +54,19 @@ class RunnerIsolationTests(unittest.TestCase):
         with self.assertRaises(SandboxUnavailable):
             ensure_image_available("python:3.12-slim")
 
-        with patch(
-            "runner.subprocess.run",
-            return_value=SimpleNamespace(returncode=0, stdout=TEST_IMAGE_ID),
-        ) as run:
-            self.assertEqual(
-                ensure_image_available(PINNED_TEST_IMAGE),
-                TEST_IMAGE_ID,
-            )
+        with patch.dict(
+            "os.environ",
+            {"PATH": "trusted-path", "GROQ_API_KEY": "do-not-leak"},
+            clear=True,
+        ):
+            with patch(
+                "runner.subprocess.run",
+                return_value=SimpleNamespace(returncode=0, stdout=TEST_IMAGE_ID),
+            ) as run:
+                self.assertEqual(
+                    ensure_image_available(PINNED_TEST_IMAGE),
+                    TEST_IMAGE_ID,
+                )
         self.assertEqual(
             run.call_args.args[0],
             [
@@ -70,6 +77,38 @@ class RunnerIsolationTests(unittest.TestCase):
                 "{{.Id}}",
                 PINNED_TEST_IMAGE,
             ],
+        )
+        self.assertEqual(run.call_args.kwargs["env"], {"PATH": "trusted-path"})
+
+    def test_docker_grader_process_does_not_inherit_api_keys(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "PATH": "trusted-path",
+                "GROQ_API_KEY": "do-not-leak",
+                "OPENAI_API_KEY": "also-secret",
+                "GITHUB_TOKEN": "not-for-the-grader",
+                "APP_MODE": "test",
+            },
+            clear=True,
+        ):
+            self.assertEqual(
+                sandbox_subprocess_environment(),
+                {"PATH": "trusted-path", "APP_MODE": "test"},
+            )
+            with patch(
+                "runner.subprocess.run",
+                return_value=SimpleNamespace(returncode=1, stdout="", stderr=""),
+            ) as run:
+                run_case(
+                    Path("candidate.py"),
+                    {"value": 1},
+                    Path("sandbox.py"),
+                    PINNED_TEST_IMAGE,
+                )
+        self.assertEqual(
+            run.call_args.kwargs["env"],
+            {"PATH": "trusted-path", "APP_MODE": "test"},
         )
 
     def test_json_output_comparison_does_not_equate_booleans_and_numbers(self) -> None:

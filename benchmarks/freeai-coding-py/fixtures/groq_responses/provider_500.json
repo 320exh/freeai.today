@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "internal_error",
+    "message": "Temporary provider failure.",
+    "type": "server_error"
+  }
+}
