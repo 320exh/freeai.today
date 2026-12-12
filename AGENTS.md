@@ -19,6 +19,10 @@ of this codebase, not a deployment target, and not something to manage from this
 Keep all work in this repository scoped to **freeai.today**. Treat this boundary as active
 unless the user explicitly changes it in a future instruction.
 
+## Decision-making under uncertainty
+
+When uncertainty affects a project decision, investigate before dropping or narrowing the feature. Check the controlling primary source, verify the exact use case, and try another source or retrieval method if the first fails. Distinguish a confirmed restriction, an allowed use with conditions, and an unresolved question. If a third party must answer, state the exact question and contact path, and continue the work that does not depend on the answer. Do not turn ‘I haven’t verified this’ into ‘we can’t do this.’
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 # This is NOT the Next.js you know
