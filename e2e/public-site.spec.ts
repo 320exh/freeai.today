@@ -151,6 +151,36 @@ test("model filter survives a round-trip through the URL", async ({ page }) => {
   await expect(search).toHaveValue("GPT-4o mini");
 });
 
+test("free-route Coding sort ranks recorded coding capability ahead of quality", async ({ page }) => {
+  await page.goto("/free?provider=google&sort=coding");
+
+  const names = await page
+    .locator("ol.sheet.ruled > li a[href^='/models/']")
+    .allTextContents();
+  const flashIndex = names.indexOf("Gemini 2.0 Flash");
+  const flashLiteIndex = names.indexOf("Gemini 2.0 Flash-Lite");
+
+  expect(flashIndex).toBeGreaterThanOrEqual(0);
+  expect(flashLiteIndex).toBeGreaterThanOrEqual(0);
+  expect(flashIndex).toBeLessThan(flashLiteIndex);
+});
+
+test("coding-filter empty state explains that missing capability data is not a negative claim", async ({ page }) => {
+  await page.goto("/free?coding=1&q=no-free-model-matches-this-search");
+
+  await expect(page.getByRole("status")).toHaveText("0 free routes match");
+  await expect(page.getByText("No free routes match these filters.")).toBeVisible();
+  await expect(
+    page.getByText(
+      "With Coding selected, only routes whose model has a recorded coding score of 4/5 or higher can match.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("A missing score does not establish whether a model can code."),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Reset filters" })).toHaveAttribute("href", "/free");
+});
+
 test("payment-method filter wording and behavior work on desktop and mobile", async ({ browser }) => {
   const viewports = [
     { name: "desktop", width: 1280, height: 900 },
