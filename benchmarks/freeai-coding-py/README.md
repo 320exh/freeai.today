@@ -79,7 +79,8 @@ no-network, read-only Docker sandbox. The Docker subprocess environment is
 sanitized so API-key/token/secret variables cannot be inherited by Docker or the
 grader. Use a disposable local VM for an actual benchmark run.
 
-Example Windows PowerShell setup (PowerShell with `Read-Host -MaskInput`):
+Example Windows PowerShell setup (`Read-Host -AsSecureString` returns a
+`SecureString`, as required by `SecureStringToBSTR`):
 
 ```powershell
 $image = 'python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
@@ -89,7 +90,7 @@ docker image inspect --format '{{.Id}}' $image
 if ($LASTEXITCODE -ne 0) { throw 'Pinned sandbox image is not available locally.' }
 
 $output = Join-Path $env:USERPROFILE 'Documents\groq-coding-pilot-results.json'
-$secureKey = Read-Host -Prompt 'Groq API key' -MaskInput
+$secureKey = Read-Host -Prompt 'Groq API key' -AsSecureString
 $secretPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
 try {
     $env:GROQ_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretPtr)
