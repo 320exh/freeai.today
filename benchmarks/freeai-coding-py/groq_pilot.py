@@ -411,16 +411,33 @@ def _read_response(response: Any) -> tuple[int, Any, bytes]:
             close()
 
 
-def _completion_request(
+def _completion_payload(
     model_id: str,
     task_prompt: str,
-    api_key: str,
     *,
-    opener: Callable[..., Any] = windows_curl_open,
-    now: float | None = None,
-) -> ProviderResult:
+    response_format_mode: str = "json_schema",
+) -> dict[str, Any]:
     if model_id not in MODEL_IDS:
         raise ValueError("The pilot only supports its two allowlisted Groq models.")
+    if response_format_mode == "json_schema":
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "python_solution",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {"code": {"type": "string"}},
+                    "required": ["code"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    elif response_format_mode == "json_object":
+        response_format = {"type": "json_object"}
+    else:
+        raise ValueError("Unsupported Groq response-format validation mode.")
+
     system_prompt = (
         "Implement the requested Python task. Return a JSON object with one "
         "string field named code containing a complete Python solution that "
@@ -446,20 +463,20 @@ def _completion_request(
         "include_reasoning": False,
         "temperature": 1,
         "top_p": 1,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "python_solution",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {"code": {"type": "string"}},
-                    "required": ["code"],
-                    "additionalProperties": False,
-                },
-            },
-        },
+        "response_format": response_format,
     }
+    return payload
+
+
+def _completion_request(
+    model_id: str,
+    task_prompt: str,
+    api_key: str,
+    *,
+    opener: Callable[..., Any] = windows_curl_open,
+    now: float | None = None,
+) -> ProviderResult:
+    payload = _completion_payload(model_id, task_prompt)
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
     )
