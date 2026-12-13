@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -70,6 +71,21 @@ def quota_error_opener(name: str, *, retry_after: str | None = None):
     return raise_fixture
 
 
+def authentication_error_opener(status: int):
+    def raise_error(request, timeout):
+        if timeout != groq_pilot.REQUEST_TIMEOUT_SECONDS:
+            raise AssertionError("Unexpected request timeout.")
+        raise urllib.error.HTTPError(
+            request.full_url,
+            status,
+            "Mocked authentication/access failure",
+            Message(),
+            io.BytesIO(b"{}"),
+        )
+
+    return raise_error
+
+
 def complete_grader_fixture() -> dict:
     """Trusted synthetic grader result for client control-flow tests only."""
     return {
@@ -86,6 +102,86 @@ def complete_grader_fixture() -> dict:
 
 
 class GroqPilotClientTests(unittest.TestCase):
+    def test_windows_curl_transport_keeps_auth_on_private_stdin(self) -> None:
+        captured = {}
+        response_body = (FIXTURE_DIRECTORY / "success.json").read_bytes()
+
+        def fake_curl(command, **kwargs):
+            captured["command"] = command
+            captured["stdin"] = kwargs["input"]
+            captured["environment"] = kwargs["env"]
+            self.assertTrue(kwargs["capture_output"])
+            self.assertFalse(kwargs["check"])
+            self.assertNotIn(TEST_API_KEY, " ".join(command))
+            self.assertNotIn("Authorization:", " ".join(command))
+            self.assertNotIn("GROQ_API_KEY", kwargs["env"])
+            self.assertIn(
+                f"header = \"Authorization: Bearer {TEST_API_KEY}\"".encode(),
+                kwargs["input"],
+            )
+            self.assertIn("Content-Type: application/json", command)
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                response_body,
+                b"__FREEAI_GROQ_CURL_META__200\n\n",
+            )
+
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": TEST_API_KEY}),
+            patch("groq_pilot.shutil.which", return_value="/mnt/c/Windows/System32/curl.exe"),
+            patch("groq_pilot.subprocess.run", side_effect=fake_curl),
+        ):
+            result = groq_pilot._completion_request(
+                "openai/gpt-oss-120b",
+                "Implement a small function.",
+                TEST_API_KEY,
+                opener=groq_pilot.windows_curl_open,
+                now=1_000,
+            )
+
+        command = captured["command"]
+        self.assertEqual(command[0], "/mnt/c/Windows/System32/curl.exe")
+        self.assertEqual(command[1], "--disable")
+        self.assertIn("=https", command)
+        self.assertEqual(command[command.index("--retry") + 1], "0")
+        self.assertNotIn("--location", command)
+        self.assertNotIn("--insecure", command)
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.code, "def solve(data):\n    return data['value']\n")
+
+    def test_windows_curl_retry_after_metadata_preserves_pilot_pacing(self) -> None:
+        quota_body = (FIXTURE_DIRECTORY / "rate_limit_429.json").read_bytes()
+
+        def fake_curl(command, **kwargs):
+            self.assertNotIn(TEST_API_KEY, " ".join(command))
+            self.assertNotIn("GROQ_API_KEY", kwargs["env"])
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                quota_body,
+                b"__FREEAI_GROQ_CURL_META__429\n3\n",
+            )
+
+        with (
+            patch(
+                "groq_pilot.shutil.which",
+                return_value="/mnt/c/Windows/System32/curl.exe",
+            ),
+            patch("groq_pilot.subprocess.run", side_effect=fake_curl),
+        ):
+            result = groq_pilot._completion_request(
+                "openai/gpt-oss-20b",
+                "Implement a small function.",
+                TEST_API_KEY,
+                opener=groq_pilot.windows_curl_open,
+                now=1_000,
+            )
+
+        self.assertEqual(result.status, "rate_limited")
+        self.assertEqual(result.http_status, 429)
+        self.assertEqual(result.retry_after_seconds, 3)
+
     def test_success_fixture_uses_only_documented_allowlisted_settings(self) -> None:
         captured = {}
 
@@ -240,6 +336,100 @@ class GroqPilotClientTests(unittest.TestCase):
             self.assertEqual(first_task["status"], "token_budget_violation")
             self.assertEqual(first_task["requests"][0]["prompt_tokens"], 1537)
             self.assertEqual(result["ranking"], [])
+
+    def test_401_and_403_stop_before_any_following_request(self) -> None:
+        for http_status, expected_status in (
+            (401, "authentication_failure"),
+            (403, "access_failure"),
+        ):
+            with self.subTest(http_status=http_status):
+                calls = []
+
+                def opener(request, timeout):
+                    calls.append(request.full_url)
+                    return authentication_error_opener(http_status)(request, timeout)
+
+                with tempfile.TemporaryDirectory() as directory:
+                    output = Path(directory) / "pilot.json"
+                    with (
+                        patch.dict(os.environ, {"GROQ_API_KEY": TEST_API_KEY}),
+                        patch(
+                            "groq_pilot.runner.ensure_image_available",
+                            return_value=TEST_IMAGE_ID,
+                        ),
+                    ):
+                        result = groq_pilot.run_pilot(
+                            output,
+                            image=TEST_IMAGE,
+                            opener=opener,
+                            clock=lambda: 30_000.0,
+                            sleeper=lambda _seconds: None,
+                        )
+
+                request_records = [
+                    request
+                    for model in result["models"]
+                    for attempt in model["attempts"]
+                    for task_state in attempt["tasks"].values()
+                    for request in task_state["requests"]
+                ]
+                self.assertEqual(calls, [groq_pilot.API_URL])
+                self.assertEqual(len(request_records), 1)
+                self.assertEqual(request_records[0]["http_status"], http_status)
+                self.assertEqual(request_records[0]["status"], expected_status)
+                self.assertEqual(
+                    result["models"][0]["attempts"][0]["access_status"],
+                    expected_status,
+                )
+                self.assertEqual(
+                    result["request_accounting"]["total_requests_reserved"],
+                    1,
+                )
+
+    def test_resume_with_saved_403_stops_without_retry_by_default(self) -> None:
+        first_calls = []
+        unexpected_resume_calls = []
+
+        def first_opener(request, timeout):
+            first_calls.append(request.full_url)
+            return authentication_error_opener(403)(request, timeout)
+
+        def unexpected_resume_opener(request, timeout):
+            unexpected_resume_calls.append(request.full_url)
+            return FakeResponse(fixture_payload("success.json"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "pilot.json"
+            with (
+                patch.dict(os.environ, {"GROQ_API_KEY": TEST_API_KEY}),
+                patch(
+                    "groq_pilot.runner.ensure_image_available",
+                    return_value=TEST_IMAGE_ID,
+                ),
+            ):
+                first = groq_pilot.run_pilot(
+                    output,
+                    image=TEST_IMAGE,
+                    opener=first_opener,
+                    clock=lambda: 40_000.0,
+                    sleeper=lambda _seconds: None,
+                )
+                resumed = groq_pilot.run_pilot(
+                    output,
+                    image=TEST_IMAGE,
+                    opener=unexpected_resume_opener,
+                    clock=lambda: 40_000.0,
+                    sleeper=lambda _seconds: None,
+                )
+
+        self.assertEqual(first_calls, [groq_pilot.API_URL])
+        self.assertEqual(unexpected_resume_calls, [])
+        self.assertEqual(first["request_accounting"]["total_requests_reserved"], 1)
+        self.assertEqual(resumed["request_accounting"]["total_requests_reserved"], 1)
+        self.assertEqual(
+            resumed["models"][0]["attempts"][0]["tasks"][TASKS[0].id]["status"],
+            "access_failure",
+        )
 
     def test_retry_reserves_each_request_before_send_and_respects_global_cap(self) -> None:
         calls = []

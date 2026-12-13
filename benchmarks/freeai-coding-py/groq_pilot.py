@@ -5,17 +5,23 @@ from __future__ import annotations
 import argparse
 import email.utils
 import hashlib
+import io
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,8 +41,10 @@ RESERVED_TOKENS_PER_REQUEST = RESERVED_INPUT_TOKENS + MAX_COMPLETION_TOKENS
 MIN_REQUEST_INTERVAL_SECONDS = 65
 REQUEST_TIMEOUT_SECONDS = 90
 MAX_RESPONSE_BYTES = 1_000_000
+MAX_API_KEY_STDIN_BYTES = 4096
 INPUT_FORMATTING_OVERHEAD_TOKENS = 256
 PROTOCOL_ID = "freeai-coding-py-groq-gpt-oss/1.0.0"
+CURL_METADATA_MARKER = b"__FREEAI_GROQ_CURL_META__"
 RETRYABLE_STATUSES = {
     "rate_limited",
     "provider_failure",
@@ -95,6 +103,150 @@ def _parse_retry_after(headers: Any, now: float) -> float | None:
             return max(0.0, parsed.timestamp() - now)
         except (TypeError, ValueError, OverflowError):
             return None
+
+
+class _CurlResponse:
+    def __init__(self, status: int, headers: Message, body: bytes) -> None:
+        self._status = status
+        self.headers = headers
+        self._body = io.BytesIO(body)
+
+    def getcode(self) -> int:
+        return self._status
+
+    def read(self, limit: int = -1) -> bytes:
+        return self._body.read(limit)
+
+    def close(self) -> None:
+        self._body.close()
+
+
+def _curl_config_quote(value: str) -> str:
+    if any(ord(character) < 32 or ord(character) > 126 for character in value):
+        raise urllib.error.URLError("Request header contains unsupported characters.")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def windows_curl_open(request: Any, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:
+    """Send a pilot request through native Windows curl.exe, keeping auth on stdin."""
+    curl_binary = shutil.which("curl.exe")
+    if not curl_binary:
+        raise urllib.error.URLError("Native Windows curl.exe is unavailable.")
+
+    parsed_url = urllib.parse.urlsplit(request.full_url)
+    is_loopback_http = (
+        parsed_url.scheme == "http"
+        and parsed_url.hostname in {"127.0.0.1", "localhost", "::1"}
+    )
+    if parsed_url.scheme != "https" and not is_loopback_http:
+        raise urllib.error.URLError("Pilot requests require HTTPS.")
+
+    authorization = request.get_header("Authorization") or request.get_header(
+        "authorization"
+    )
+    if (
+        not isinstance(authorization, str)
+        or not authorization.startswith("Bearer ")
+        or any(ord(character) < 32 or ord(character) > 126 for character in authorization)
+    ):
+        raise urllib.error.URLError("A valid authorization header is required.")
+    credential = authorization.removeprefix("Bearer ")
+    content_type = request.get_header("Content-type") or request.get_header(
+        "Content-Type"
+    )
+    if (
+        not isinstance(content_type, str)
+        or any(ord(character) < 32 or ord(character) > 126 for character in content_type)
+    ):
+        raise urllib.error.URLError("A valid content type is required.")
+
+    request_body = request.data
+    if not isinstance(request_body, bytes):
+        raise urllib.error.URLError("Pilot request body must be bytes.")
+    try:
+        body_argument = request_body.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise urllib.error.URLError("Pilot request body must be UTF-8 JSON.") from error
+    if credential.encode("ascii") in request_body:
+        raise urllib.error.URLError("Authorization must not appear in the request body.")
+
+    # --disable must be first: ignore user curlrc. No -L, no insecure TLS option,
+    # and --retry 0 preserves the pilot's own single-retry accounting.
+    command = [
+        curl_binary,
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        str(min(15, max(1, int(timeout)))),
+        "--max-time",
+        str(max(1, int(timeout))),
+        "--max-filesize",
+        str(MAX_RESPONSE_BYTES),
+        "--noproxy",
+        "*",
+        "--proto",
+        "=http" if is_loopback_http else "=https",
+        "--retry",
+        "0",
+        "--request",
+        request.get_method(),
+        "--header",
+        f"Content-Type: {content_type}",
+        "--data-binary",
+        body_argument,
+        "--write-out",
+        "%{stderr}__FREEAI_GROQ_CURL_META__%{http_code}\\n%header{retry-after}\\n",
+        "--config",
+        "-",
+        request.full_url,
+    ]
+    if any(credential in argument for argument in command):
+        raise urllib.error.URLError("Authorization was rejected from curl arguments.")
+
+    config = f"header = {_curl_config_quote('Authorization: ' + authorization)}\n"
+    try:
+        completed = subprocess.run(
+            command,
+            input=config.encode("ascii"),
+            capture_output=True,
+            timeout=max(1, int(timeout) + 5),
+            check=False,
+            env=runner.sandbox_subprocess_environment(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise urllib.error.URLError("Native Windows curl.exe failed.") from error
+    finally:
+        config = ""
+
+    marker_index = completed.stderr.rfind(CURL_METADATA_MARKER)
+    if marker_index < 0:
+        raise urllib.error.URLError("Native Windows curl.exe returned no HTTP status.")
+    metadata = completed.stderr[marker_index + len(CURL_METADATA_MARKER) :].splitlines()
+    if not metadata or not re.fullmatch(rb"[0-9]{3}", metadata[0]):
+        raise urllib.error.URLError("Native Windows curl.exe returned invalid status metadata.")
+    if completed.returncode != 0:
+        raise urllib.error.URLError("Native Windows curl.exe request failed.")
+    if len(completed.stdout) > MAX_RESPONSE_BYTES:
+        raise urllib.error.URLError("Provider response exceeded the pilot response limit.")
+
+    status = int(metadata[0])
+    if status == 0:
+        raise urllib.error.URLError("Native Windows curl.exe returned no HTTP response.")
+    headers = Message()
+    if len(metadata) > 1:
+        retry_after = metadata[1].decode("ascii", errors="ignore").strip()
+        if retry_after and "\r" not in retry_after and "\n" not in retry_after:
+            headers["Retry-After"] = retry_after
+    if status < 200 or status >= 300:
+        raise urllib.error.HTTPError(
+            request.full_url,
+            status,
+            "Groq request failed",
+            headers,
+            io.BytesIO(completed.stdout),
+        )
+    return _CurlResponse(status, headers, completed.stdout)
 
 
 def _error_status(
@@ -170,7 +322,7 @@ def _completion_request(
     task_prompt: str,
     api_key: str,
     *,
-    opener: Callable[..., Any] = urllib.request.urlopen,
+    opener: Callable[..., Any] = windows_curl_open,
     now: float | None = None,
 ) -> ProviderResult:
     if model_id not in MODEL_IDS:
@@ -949,7 +1101,8 @@ def _run_pilot_locked(
     max_requests_total: int = MAX_REQUESTS_TOTAL,
     retry_failed: bool = False,
     retry_interrupted: bool = False,
-    opener: Callable[..., Any] = urllib.request.urlopen,
+    opener: Callable[..., Any] = windows_curl_open,
+    api_key_provider: Callable[[], str] | None = None,
     clock: Callable[[], float] = time.time,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -964,9 +1117,13 @@ def _run_pilot_locked(
 
     # Fail closed before reading the key or reserving/sending any model request.
     image_id = runner.ensure_image_available(image, docker_binary)
-    api_key = os.environ.get("GROQ_API_KEY")
+    api_key = (
+        api_key_provider()
+        if api_key_provider is not None
+        else os.environ.get("GROQ_API_KEY")
+    )
     if not api_key:
-        raise ValueError("GROQ_API_KEY is not set in this PowerShell process.")
+        raise ValueError("API key was not provided after the sandbox preflight.")
     protocol = _protocol(image, image_id, max_requests_total)
     state, state_path = _load_or_create_state(output_path, protocol)
     work_directory = output_path.with_name(f"{output_path.stem}-work")
@@ -1013,6 +1170,7 @@ def _run_pilot_locked(
                         if task_state["status"] in {
                             "quota_exhausted",
                             "authentication_failure",
+                            "access_failure",
                         }:
                             stop_all = True
                         if stop_all:
@@ -1039,6 +1197,7 @@ def _run_pilot_locked(
                 if task_state["status"] in {
                     "quota_exhausted",
                     "authentication_failure",
+                    "access_failure",
                     "token_budget_violation",
                 }:
                     stop_all = True
@@ -1092,7 +1251,8 @@ def run_pilot(
     max_requests_total: int = MAX_REQUESTS_TOTAL,
     retry_failed: bool = False,
     retry_interrupted: bool = False,
-    opener: Callable[..., Any] = urllib.request.urlopen,
+    opener: Callable[..., Any] = windows_curl_open,
+    api_key_provider: Callable[[], str] | None = None,
     clock: Callable[[], float] = time.time,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -1111,6 +1271,7 @@ def run_pilot(
             retry_failed=retry_failed,
             retry_interrupted=retry_interrupted,
             opener=opener,
+            api_key_provider=api_key_provider,
             clock=clock,
             sleeper=sleeper,
         )
@@ -1119,8 +1280,8 @@ def run_pilot(
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Opt-in local Groq pilot. Reads GROQ_API_KEY from the process "
-            "environment; never prints or persists it."
+            "Opt-in local Groq pilot. Accepts a key on stdin after sandbox "
+            "preflight or from the legacy process environment; never persists it."
         )
     )
     parser.add_argument("--output", type=Path, required=True)
@@ -1146,7 +1307,29 @@ def main() -> int:
         action="store_true",
         help="explicitly retry an ambiguously interrupted request (consumes another slot)",
     )
+    parser.add_argument(
+        "--api-key-stdin",
+        action="store_true",
+        help="read the API key from stdin after the sandbox preflight; do not use the environment",
+    )
     args = parser.parse_args()
+    api_key_provider = None
+    if args.api_key_stdin:
+        os.environ.pop("GROQ_API_KEY", None)
+
+        def read_api_key_stdin() -> str:
+            line = sys.stdin.readline(MAX_API_KEY_STDIN_BYTES + 2)
+            if (
+                not line.endswith("\n")
+                or len(line) > MAX_API_KEY_STDIN_BYTES + 1
+            ):
+                raise ValueError("API key stdin must contain one bounded newline-terminated value.")
+            api_key = line[:-1].removesuffix("\r")
+            if not api_key or any(ord(character) < 32 or ord(character) > 126 for character in api_key):
+                raise ValueError("API key stdin contained an invalid value.")
+            return api_key
+
+        api_key_provider = read_api_key_stdin
     try:
         result = run_pilot(
             args.output,
@@ -1155,6 +1338,7 @@ def main() -> int:
             max_requests_total=args.max_requests,
             retry_failed=args.retry_failed,
             retry_interrupted=args.retry_interrupted,
+            api_key_provider=api_key_provider,
         )
     except (OSError, ValueError, runner.SandboxUnavailable) as error:
         print(f"Pilot stopped safely: {error}", file=sys.stderr)

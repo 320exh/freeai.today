@@ -79,35 +79,34 @@ no-network, read-only Docker sandbox. The Docker subprocess environment is
 sanitized so API-key/token/secret variables cannot be inherited by Docker or the
 grader. Use a disposable local VM for an actual benchmark run.
 
-Example Windows PowerShell setup (PowerShell with `Read-Host -MaskInput`):
+Use the Windows-to-WSL launcher from PowerShell. It confirms that the pinned
+image and native Windows `curl.exe` are available before opening the masked key
+prompt:
 
 ```powershell
-$image = 'python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
-docker pull $image
-if ($LASTEXITCODE -ne 0) { throw 'Could not cache the pinned sandbox image.' }
-docker image inspect --format '{{.Id}}' $image
-if ($LASTEXITCODE -ne 0) { throw 'Pinned sandbox image is not available locally.' }
-
-$output = Join-Path $env:USERPROFILE 'Documents\groq-coding-pilot-results.json'
-$secureKey = Read-Host -Prompt 'Groq API key' -MaskInput
-$secretPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
-try {
-    $env:GROQ_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretPtr)
-    python .\benchmarks\freeai-coding-py\groq_pilot.py `
-        --output $output `
-        --image $image `
-        --max-requests 72
-} finally {
-    Remove-Item Env:GROQ_API_KEY -ErrorAction SilentlyContinue
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secretPtr)
-    Remove-Variable secureKey, secretPtr -ErrorAction SilentlyContinue
-}
+.\benchmarks\freeai-coding-py\run_groq_pilot_wsl.ps1 `
+  -WslDistribution FreeAI-Groq-Pilot-20261212 `
+  -Output (Join-Path $env:USERPROFILE 'Documents\groq-coding-pilot-results.json') `
+  -MaxRequests 72 `
+  -RetryFailed
 ```
 
-Run this from the repository root. The key is entered into the masked prompt,
-not chat, a command argument, a file, or the production server. The result
-directory must already exist and must be outside the repository. The command
-creates `groq-coding-pilot-results.state.json` and
+The key travels over the launcher's private stdin pipe to the WSL pilot process,
+then the authorization header is passed to native Windows `curl.exe` over a
+second private stdin pipe. It is not put in an argument, environment variable,
+log, or file. Curl disables user curlrc and proxies, verifies HTTPS certificates
+by default, follows no redirects, and is configured for zero curl-level retries;
+the pilot's existing pacing and retry accounting remain authoritative. Docker
+grading still runs in the selected WSL2 distribution with the existing
+no-network, read-only sandbox, and its environment removes credential-like
+variables.
+The selected WSL distribution must have Windows interop enabled; the launcher
+checks that native `curl.exe` can actually start before showing the key prompt.
+`-RetryFailed` is needed to spend the one remaining per-task request on the four
+recorded 120B access failures when resuming the existing state.
+
+The result directory must already exist and must be outside the repository.
+The command creates `groq-coding-pilot-results.state.json` and
 `groq-coding-pilot-results-work` next to the result, plus a sibling `.lock` file
 to serialize runs. The state/work directory contains generated candidate code
 for local resume, but not the key. Do not send those files for review.
