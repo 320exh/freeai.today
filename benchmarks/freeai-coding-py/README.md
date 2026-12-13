@@ -131,6 +131,57 @@ For provider errors, the sanitized request record may include only allowlisted
 error type/code tokens and a syntax-validated correlation ID; messages and raw
 response content are not retained in those diagnostics.
 
+### Minimal response-format A/B validation
+
+`groq_format_ab.py` is a separate, opt-in diagnostic, not a benchmark run. It
+uses only the previously rejected `validate_config` task on
+`openai/gpt-oss-120b`, with a hard cap of two requests:
+
+1. The pilot's current strict JSON Schema response format.
+2. JSON object mode (`{"type":"json_object"}`).
+
+The system prompt, user prompt, messages, reasoning settings, token budget,
+temperature, and all other request fields are identical; only `response_format`
+changes. The existing system prompt already asks for a JSON object with one
+string field named `code`. A 2xx response passes local output validation only
+when its content parses as an object with exactly that one string field. The
+diagnostic never runs the grader and never saves the generated code.
+
+Every call is durably reserved in a new output file before the request starts.
+An unresolved reservation consumes a slot and is never replayed or resumed
+automatically. Calls are at least 65 seconds apart, with no retries. Stop on
+401, 403, 429, any transport failure, any 5xx, and other non-200/non-400 status.
+The artifact contains only task/model/variant identifiers, reservations,
+sanitized HTTP status, a fixed error category, a validated correlation ID, and
+the local output-validation result. It contains no prompt, response, generated
+code, provider message, or credential. Keep the output outside this checkout
+and use a fresh path for each separately authorized validation.
+
+The earlier diagnostic's four HTTP responses remain separate and preserved.
+Because its first process was interrupted, those artifacts cannot certify the
+exact total number of requests sent; do not infer that total from the four saved
+responses. This A/B diagnostic uses durable reservations so an interrupted
+request consumes a slot and cannot be replayed automatically.
+
+Run only after separately authorizing live requests and confirming quota:
+
+```powershell
+.\benchmarks\freeai-coding-py\run_groq_format_ab.ps1 `
+  -Output (Join-Path $env:USERPROFILE 'Documents\groq-format-ab-validate-config.json')
+```
+
+The launcher verifies the source commit, output path, native Windows `curl.exe`,
+and offline A/B invariants before opening a masked credential prompt. It passes
+the credential to the local diagnostic over stdin; the diagnostic reuses the
+pilot's native-curl transport.
+
+A valid strict-schema failure followed by valid JSON-object success would
+indicate that the response-format setting is relevant for this task, not prove a
+general fix. The same fixed provider failure in both variants would point away
+from strict-schema-only behavior. Two valid outputs mean the earlier errors did
+not reproduce in this comparison; they are not “fixed.” Any failed local output
+validation prevents claiming a format-mode success.
+
 ## Isolated execution
 
 The runner has no network client and does not mount the FreeAI.today source tree,
