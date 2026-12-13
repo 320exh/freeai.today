@@ -182,6 +182,49 @@ class GroqPilotClientTests(unittest.TestCase):
         self.assertEqual(result.http_status, 429)
         self.assertEqual(result.retry_after_seconds, 3)
 
+    def test_windows_curl_captures_only_selected_correlation_headers(self) -> None:
+        error_body = json.dumps(
+            {
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "unsupported_parameter",
+                    "message": "This provider message must not be retained.",
+                }
+            }
+        ).encode("utf-8")
+
+        def fake_curl(command, **kwargs):
+            write_out = command[command.index("--write-out") + 1]
+            self.assertIn("%header{x-request-id}", write_out)
+            self.assertIn("%header{x-groq-request-id}", write_out)
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                error_body,
+                b"__FREEAI_GROQ_CURL_META__400\n\nreq_wire-123\n\n",
+            )
+
+        with (
+            patch(
+                "groq_pilot.shutil.which",
+                return_value="/mnt/c/Windows/System32/curl.exe",
+            ),
+            patch("groq_pilot.subprocess.run", side_effect=fake_curl),
+        ):
+            result = groq_pilot._completion_request(
+                "openai/gpt-oss-120b",
+                "Implement a small function.",
+                TEST_API_KEY,
+                opener=groq_pilot.windows_curl_open,
+                now=1_000,
+            )
+
+        self.assertEqual(result.status, "request_rejected")
+        self.assertEqual(result.http_status, 400)
+        self.assertEqual(result.provider_error_type, "invalid_request_error")
+        self.assertEqual(result.provider_error_code, "unsupported_parameter")
+        self.assertEqual(result.correlation_id, "req_wire-123")
+
     def test_success_fixture_uses_only_documented_allowlisted_settings(self) -> None:
         captured = {}
 
@@ -287,6 +330,124 @@ class GroqPilotClientTests(unittest.TestCase):
         self.assertTrue(result.retriable)
         self.assertEqual(result.http_status, 500)
         self.assertIsNone(result.code)
+
+    def test_400_diagnostics_are_allowlisted_and_exclude_raw_error_content(self) -> None:
+        raw_body = json.dumps(
+            {
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "unsupported_parameter",
+                    "message": "Bearer sensitive-value and generated code must not persist",
+                }
+            }
+        ).encode("utf-8")
+        headers = Message()
+        headers["X-Request-Id"] = "req_safe-123"
+
+        result = groq_pilot._error_status(400, headers, raw_body, now=1_000)
+        state = groq_pilot._new_state({})
+        task_state = state["models"]["openai/gpt-oss-120b"]["attempts"][0][
+            "tasks"
+        ]["normalize_csv_headers"]
+        request_record = {
+            "reserved_tokens": groq_pilot.RESERVED_TOKENS_PER_REQUEST,
+        }
+        groq_pilot._apply_provider_result(request_record, task_state, result)
+        task_state["requests"].append(request_record)
+
+        self.assertEqual(request_record["provider_error_type"], "invalid_request_error")
+        self.assertEqual(request_record["provider_error_code"], "unsupported_parameter")
+        self.assertEqual(request_record["correlation_id"], "req_safe-123")
+        self.assertEqual(task_state["status"], "request_rejected")
+        serialized_diagnostics = json.dumps(request_record)
+        self.assertNotIn("sensitive-value", serialized_diagnostics)
+        self.assertNotIn("generated code", serialized_diagnostics)
+        self.assertNotIn("message", request_record)
+        self.assertNotIn("raw_body", request_record)
+        artifact_request = groq_pilot._route_artifact(
+            "openai/gpt-oss-120b",
+            state["models"]["openai/gpt-oss-120b"],
+        )["attempts"][0]["tasks"]["normalize_csv_headers"]["requests"][0]
+        self.assertEqual(
+            {
+                "provider_error_type": artifact_request["provider_error_type"],
+                "provider_error_code": artifact_request["provider_error_code"],
+                "correlation_id": artifact_request["correlation_id"],
+            },
+            {
+                "provider_error_type": "invalid_request_error",
+                "provider_error_code": "unsupported_parameter",
+                "correlation_id": "req_safe-123",
+            },
+        )
+        self.assertNotIn("message", artifact_request)
+
+    def test_unrecognized_error_tokens_and_invalid_ids_are_dropped(self) -> None:
+        raw_body = json.dumps(
+            {
+                "error": {
+                    "type": "invalid_request_error; include secret",
+                    "code": "customer-token-value",
+                    "message": "not retained",
+                },
+                "x_groq": {"id": "also not a valid id"},
+            }
+        ).encode("utf-8")
+        headers = Message()
+        headers["X-Request-Id"] = "invalid id with spaces"
+        headers["X-Groq-Request-Id"] = "req_valid-456"
+
+        result = groq_pilot._error_status(400, headers, raw_body, now=1_000)
+
+        self.assertEqual(result.status, "request_rejected")
+        self.assertIsNone(result.provider_error_type)
+        self.assertIsNone(result.provider_error_code)
+        self.assertEqual(result.correlation_id, "req_valid-456")
+
+    def test_documented_groq_body_id_is_validated_as_correlation_id(self) -> None:
+        raw_body = json.dumps(
+            {
+                "error": {"type": "invalid_request_error"},
+                "x_groq": {"id": "req_body:0123"},
+            }
+        ).encode("utf-8")
+
+        result = groq_pilot._error_status(400, Message(), raw_body, now=1_000)
+
+        self.assertEqual(result.correlation_id, "req_body:0123")
+
+    def test_api_key_is_never_persisted_as_a_correlation_id(self) -> None:
+        headers = Message()
+        headers["X-Request-Id"] = "req_test-key-that-must-never-be-written"
+
+        result = groq_pilot._error_status(
+            400,
+            headers,
+            b'{"error":{"type":"invalid_request_error"}}',
+            now=1_000,
+            api_key=TEST_API_KEY,
+        )
+
+        self.assertIsNone(result.correlation_id)
+
+    def test_state_validation_rejects_unbounded_provider_diagnostics(self) -> None:
+        state = groq_pilot._new_state({})
+        model_id = "openai/gpt-oss-120b"
+        task_state = state["models"][model_id]["attempts"][0]["tasks"][
+            "normalize_csv_headers"
+        ]
+        task_state["requests"].append(
+            {
+                "status": "request_rejected",
+                "reserved_tokens": groq_pilot.RESERVED_TOKENS_PER_REQUEST,
+                "provider_error_type": "raw provider message with sensitive text",
+            }
+        )
+        state["request_budget"]["total_reserved"] = 1
+        state["request_budget"]["reserved_by_model"][model_id] = 1
+
+        with self.assertRaisesRegex(ValueError, "provider diagnostics"):
+            groq_pilot._validate_state(state, {})
 
     def test_truncated_completion_is_separate_from_candidate_test_failures(self) -> None:
         result = groq_pilot._completion_request(

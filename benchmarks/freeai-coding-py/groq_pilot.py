@@ -45,6 +45,32 @@ MAX_API_KEY_STDIN_BYTES = 4096
 INPUT_FORMATTING_OVERHEAD_TOKENS = 256
 PROTOCOL_ID = "freeai-coding-py-groq-gpt-oss/1.0.0"
 CURL_METADATA_MARKER = b"__FREEAI_GROQ_CURL_META__"
+# Keep diagnostics bounded to known tokens; provider messages are never stored.
+PROVIDER_ERROR_TYPE_ALLOWLIST = frozenset(
+    {
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found_error",
+        "rate_limit_error",
+        "server_error",
+    }
+)
+PROVIDER_ERROR_CODE_ALLOWLIST = frozenset(
+    {
+        "context_length_exceeded",
+        "insufficient_quota",
+        "invalid_api_key",
+        "invalid_type",
+        "invalid_value",
+        "json_schema_validation_error",
+        "model_not_found",
+        "rate_limit_exceeded",
+        "unsupported_parameter",
+        "unsupported_value",
+    }
+)
+CORRELATION_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 RETRYABLE_STATUSES = {
     "rate_limited",
     "provider_failure",
@@ -73,6 +99,9 @@ class ProviderResult:
     retry_after_seconds: float | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    provider_error_type: str | None = None
+    provider_error_code: str | None = None
+    correlation_id: str | None = None
 
     @property
     def retriable(self) -> bool:
@@ -103,6 +132,37 @@ def _parse_retry_after(headers: Any, now: float) -> float | None:
             return max(0.0, parsed.timestamp() - now)
         except (TypeError, ValueError, OverflowError):
             return None
+
+
+def _allowlisted_provider_token(value: Any, allowlist: frozenset[str]) -> str | None:
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    normalized = value.lower()
+    return normalized if normalized in allowlist else None
+
+
+def _validated_correlation_id(value: Any) -> str | None:
+    if not isinstance(value, str) or not CORRELATION_ID_PATTERN.fullmatch(value):
+        return None
+    return value
+
+
+def _response_correlation_id(headers: Any, payload: Any) -> str | None:
+    if headers is not None:
+        for name in ("x-request-id", "x-groq-request-id"):
+            try:
+                value = headers.get(name)
+            except (AttributeError, TypeError):
+                value = None
+            correlation_id = _validated_correlation_id(value)
+            if correlation_id is not None:
+                return correlation_id
+
+    if isinstance(payload, dict):
+        groq_metadata = payload.get("x_groq")
+        if isinstance(groq_metadata, dict):
+            return _validated_correlation_id(groq_metadata.get("id"))
+    return None
 
 
 class _CurlResponse:
@@ -196,7 +256,12 @@ def windows_curl_open(request: Any, timeout: float = REQUEST_TIMEOUT_SECONDS) ->
         "--data-binary",
         body_argument,
         "--write-out",
-        "%{stderr}__FREEAI_GROQ_CURL_META__%{http_code}\\n%header{retry-after}\\n",
+        (
+            "%{stderr}__FREEAI_GROQ_CURL_META__%{http_code}\\n"
+            "%header{retry-after}\\n"
+            "%header{x-request-id}\\n"
+            "%header{x-groq-request-id}\\n"
+        ),
         "--config",
         "-",
         request.full_url,
@@ -238,6 +303,15 @@ def windows_curl_open(request: Any, timeout: float = REQUEST_TIMEOUT_SECONDS) ->
         retry_after = metadata[1].decode("ascii", errors="ignore").strip()
         if retry_after and "\r" not in retry_after and "\n" not in retry_after:
             headers["Retry-After"] = retry_after
+    for index, name in ((2, "X-Request-Id"), (3, "X-Groq-Request-Id")):
+        if len(metadata) <= index:
+            continue
+        try:
+            value = metadata[index].decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        if value:
+            headers[name] = value
     if status < 200 or status >= 300:
         raise urllib.error.HTTPError(
             request.full_url,
@@ -254,11 +328,14 @@ def _error_status(
     headers: Any,
     raw_body: bytes,
     now: float,
+    *,
+    api_key: str | None = None,
 ) -> ProviderResult:
     """Convert provider errors to bounded, non-sensitive status metadata."""
     error_code = ""
     error_type = ""
     error_message = ""
+    payload: Any = None
     try:
         payload = json.loads(raw_body.decode("utf-8"))
         error = payload.get("error", {}) if isinstance(payload, dict) else {}
@@ -269,6 +346,18 @@ def _error_status(
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
         pass
 
+    correlation_id = _response_correlation_id(headers, payload)
+    if api_key and correlation_id and api_key in correlation_id:
+        correlation_id = None
+    diagnostic_fields = {
+        "provider_error_type": _allowlisted_provider_token(
+            error_type, PROVIDER_ERROR_TYPE_ALLOWLIST
+        ),
+        "provider_error_code": _allowlisted_provider_token(
+            error_code, PROVIDER_ERROR_CODE_ALLOWLIST
+        ),
+        "correlation_id": correlation_id,
+    }
     if status == 429:
         quota_markers = (
             "quota",
@@ -289,6 +378,7 @@ def _error_status(
             "quota_exhausted" if is_quota else "rate_limited",
             http_status=status,
             retry_after_seconds=_parse_retry_after(headers, now),
+            **diagnostic_fields,
         )
     if status == 401:
         result_status = "authentication_failure"
@@ -300,7 +390,11 @@ def _error_status(
         result_status = "provider_failure"
     else:
         result_status = "request_rejected"
-    return ProviderResult(result_status, http_status=status)
+    return ProviderResult(
+        result_status,
+        http_status=status,
+        **diagnostic_fields,
+    )
 
 
 def _read_response(response: Any) -> tuple[int, Any, bytes]:
@@ -388,7 +482,13 @@ def _completion_request(
                 raw_body = b""
         finally:
             error.close()
-        return _error_status(error.code, error.headers, raw_body, now_value)
+        return _error_status(
+            error.code,
+            error.headers,
+            raw_body,
+            now_value,
+            api_key=api_key,
+        )
     except (urllib.error.URLError, TimeoutError, OSError):
         return ProviderResult("transport_failure")
 
@@ -397,7 +497,13 @@ def _completion_request(
     except (OSError, TimeoutError):
         return ProviderResult("transport_failure")
     if status < 200 or status >= 300:
-        return _error_status(status, headers, raw_body, now_value)
+        return _error_status(
+            status,
+            headers,
+            raw_body,
+            now_value,
+            api_key=api_key,
+        )
     if not raw_body:
         return ProviderResult("provider_failure", http_status=status)
     try:
@@ -609,6 +715,24 @@ def _validate_state(state: dict[str, Any], protocol: dict[str, Any]) -> None:
                         != RESERVED_TOKENS_PER_REQUEST
                     ):
                         raise ValueError("Existing pilot request reservation is invalid.")
+                    for field, allowlist in (
+                        ("provider_error_type", PROVIDER_ERROR_TYPE_ALLOWLIST),
+                        ("provider_error_code", PROVIDER_ERROR_CODE_ALLOWLIST),
+                    ):
+                        if field in request and _allowlisted_provider_token(
+                            request[field], allowlist
+                        ) != request[field]:
+                            raise ValueError(
+                                "Existing pilot provider diagnostics are invalid."
+                            )
+                    if (
+                        "correlation_id" in request
+                        and _validated_correlation_id(request["correlation_id"])
+                        != request["correlation_id"]
+                    ):
+                        raise ValueError(
+                            "Existing pilot provider diagnostics are invalid."
+                        )
                 code = task_state.get("code")
                 if code is not None:
                     if not isinstance(code, str) or not any(
@@ -675,6 +799,9 @@ def _route_artifact(model_id: str, model_state: dict[str, Any]) -> dict[str, Any
                         "prompt_tokens",
                         "completion_tokens",
                         "reserved_tokens",
+                        "provider_error_type",
+                        "provider_error_code",
+                        "correlation_id",
                     )
                     if key in request
                 }
@@ -895,6 +1022,14 @@ def _apply_provider_result(
     request_record["retry_after_seconds"] = result.retry_after_seconds
     request_record["prompt_tokens"] = result.prompt_tokens
     request_record["completion_tokens"] = result.completion_tokens
+    for field in (
+        "provider_error_type",
+        "provider_error_code",
+        "correlation_id",
+    ):
+        value = getattr(result, field)
+        if value is not None:
+            request_record[field] = value
     if result.status == "success":
         assert result.code is not None
         task_state["code"] = result.code

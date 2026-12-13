@@ -127,6 +127,9 @@ candidate source, prompts, raw error bodies, and credentials. A model is scored
 only with all 10 tasks and all three complete attempts. The two models are
 ranked only if both finish under the same suite and protocol. Partial or
 non-comparable runs remain unranked.
+For provider errors, the sanitized request record may include only allowlisted
+error type/code tokens and a syntax-validated correlation ID; messages and raw
+response content are not retained in those diagnostics.
 
 ## Isolated execution
 
