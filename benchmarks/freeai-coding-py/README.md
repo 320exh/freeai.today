@@ -166,6 +166,12 @@ request consumes a slot and cannot be replayed automatically.
 Run only after separately authorizing live requests and confirming quota:
 
 ```powershell
+# Verify the launcher offline without opening a key prompt:
+.\benchmarks\freeai-coding-py\run_groq_format_ab.ps1 `
+  -PreflightOnly `
+  -Output (Join-Path $env:USERPROFILE 'Documents\groq-format-ab-preflight.json')
+
+# Live A/B check (requires separate authorization):
 .\benchmarks\freeai-coding-py\run_groq_format_ab.ps1 `
   -Output (Join-Path $env:USERPROFILE 'Documents\groq-format-ab-validate-config.json')
 ```

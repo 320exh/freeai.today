@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Output = (Join-Path $env:USERPROFILE 'Documents\groq-format-ab-validate-config.json')
+    [string]$Output = (Join-Path $env:USERPROFILE 'Documents\groq-format-ab-validate-config.json'),
+    [switch]$PreflightOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,6 +63,11 @@ if ($preflight.offline_preflight -ne 'PASS' -or
     $preflight.unresolved_reservations_replayed -ne $false -or
     $preflight.grader_invoked -ne $false) {
     throw 'Offline A/B preflight returned unexpected constraints.'
+}
+
+if ($PreflightOnly) {
+    Write-Host "Offline A/B preflight passed for commit $sourceCommit. No credential prompt opened."
+    return
 }
 
 Write-Host "Offline A/B preflight passed for commit $sourceCommit."
