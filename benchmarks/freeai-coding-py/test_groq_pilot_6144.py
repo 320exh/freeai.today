@@ -217,7 +217,7 @@ class GroqPilot6144Tests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(
             [call["model"] for call in calls],
-            ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+            ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
         )
         for call in calls:
             self.assertEqual(call["max_completion_tokens"], 6144)
@@ -240,22 +240,9 @@ class GroqPilot6144Tests(unittest.TestCase):
             "not_ranked_incomplete_or_noncomparable_runs",
         )
 
-    def test_focused_check_resumes_only_unattempted_route(self) -> None:
-        calls: list[dict] = []
-
-        def opener(request, timeout):
-            self.assertEqual(timeout, pilot.engine.REQUEST_TIMEOUT_SECONDS)
-            calls.append(json.loads(request.data.decode("utf-8")))
-            return FakeResponse(fixture_payload("success.json"))
-
-        evaluation = {
-            "public_passed": 2,
-            "public_total": 2,
-            "hidden_passed": 2,
-            "hidden_total": 2,
-            "sandbox_status": "complete",
-            "execution_failures": 0,
-        }
+    def test_focused_check_stops_after_invalid_20b_and_never_spends_120b_slot(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "focused-resume.json"
             now, sleep = fake_clock()
@@ -269,8 +256,8 @@ class GroqPilot6144Tests(unittest.TestCase):
                     pilot.engine,
                     "_completion_request",
                     return_value=pilot.engine.ProviderResult(
-                        "authentication_failure",
-                        http_status=401,
+                        "invalid_response",
+                        http_status=200,
                     ),
                 ) as failed_request,
             ):
@@ -288,6 +275,10 @@ class GroqPilot6144Tests(unittest.TestCase):
 
             self.assertEqual(failed_request.call_count, 1)
             self.assertEqual(partial["request_accounting"]["total_requests_reserved"], 1)
+            self.assertEqual(
+                partial["models"][1]["model_id"],
+                "openai/gpt-oss-20b",
+            )
             self.assertEqual(
                 partial["quota_window_accounting"]["windows"][0][
                     "requests_reserved"
@@ -319,9 +310,9 @@ class GroqPilot6144Tests(unittest.TestCase):
                 )
 
             self.assertEqual(check["requests_remaining_in_window"], 1)
-            self.assertEqual(check["required_requests_remaining"], 1)
-            self.assertTrue(check["ready_for_request"])
-            self.assertFalse(check["focused_check_complete"])
+            self.assertEqual(check["required_requests_remaining"], 0)
+            self.assertFalse(check["ready_for_request"])
+            self.assertTrue(check["focused_check_complete"])
 
             with (
                 patch.object(
@@ -329,11 +320,7 @@ class GroqPilot6144Tests(unittest.TestCase):
                     "ensure_image_available",
                     return_value=IMAGE_ID,
                 ),
-                patch.object(
-                    pilot.engine.runner,
-                    "evaluate_task",
-                    return_value=evaluation,
-                ),
+                patch.object(pilot.engine, "_completion_request") as no_replay,
             ):
                 resumed = pilot.run_focused_check(
                     output,
@@ -343,14 +330,16 @@ class GroqPilot6144Tests(unittest.TestCase):
                     confirm_window_available=True,
                     confirm_new_window=False,
                     api_key=API_KEY,
-                    opener=opener,
                     clock=now,
                     sleeper=sleep,
                 )
 
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["model"], "openai/gpt-oss-20b")
-        self.assertEqual(resumed["request_accounting"]["total_requests_reserved"], 2)
+        no_replay.assert_not_called()
+        self.assertEqual(resumed["request_accounting"]["total_requests_reserved"], 1)
+        self.assertEqual(
+            resumed["quota_window_accounting"]["windows"][0]["requests_reserved"],
+            1,
+        )
         self.assertEqual(resumed["ranking"], [])
 
     def test_exhausted_window_pauses_then_resumes_without_losing_success(self) -> None:

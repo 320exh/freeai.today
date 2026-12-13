@@ -100,18 +100,19 @@ windows.
 If approved, the launcher supports the smallest useful check with
 `-FocusedCheck`: at most two one-shot requests, no retries:
 
-1. `openai/gpt-oss-120b` on `validate_config` at the 6,144 cap, using the
-   existing strict schema and settings. This task previously received a 400 in
-   the old pilot and later passed once in the cap diagnostic; the earlier 400
-   was not proven to be a token-cap failure.
-2. `openai/gpt-oss-20b` on the exact same task and settings. This is the
-   untested route.
+1. `openai/gpt-oss-20b` first on `validate_config` at the 6,144 cap, using the
+   existing strict schema and settings. If the response is not valid, stop
+   without spending the second request.
+2. Only after a valid 20B response, run `openai/gpt-oss-120b` once on the exact
+   same task and settings. This task previously received a 400 in the old pilot
+   and later passed once in the cap diagnostic; the earlier 400 was not proven
+   to be a token-cap failure.
 
 This check is diagnostic only, not a scored or ranked comparison. Its total
-cap is **2 requests / 15,360 reserved tokens**, one request per route, with
-**zero retries**; a route already attempted in the same run is not resent, and
-an ambiguous request remains unresolved and is not replayed. The focused check
-uses the same durable state and window ledger as the full protocol; any
+cap is **2 requests / 15,360 reserved tokens**, one request per route at most,
+with **zero retries**. An invalid or ambiguous 20B result ends the check; an
+ambiguous request remains unresolved and is not replayed. The focused check
+uses the same durable state and window ledger as the full protocol; any valid
 generated candidate is graded in the existing isolated container and the
 partial result remains unranked.
 Under the recorded 173,568-token prior bound, that leaves 11,072 tokens in the

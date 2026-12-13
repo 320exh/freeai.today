@@ -33,6 +33,7 @@ SOURCE_COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 WINDOW_LEDGER_SCHEMA = "freeai-groq-quota-window-ledger/1"
 WINDOW_POLICY_ID = "manual-console-confirmation-one-request-margin/1"
 DEFAULT_RESULT_FILENAME = "groq-gpt-oss-6144-pilot-v2.json"
+FOCUSED_MODEL_IDS = ("openai/gpt-oss-20b", "openai/gpt-oss-120b")
 PROTOCOL_INPUT_PATHS = (
     "benchmarks/freeai-coding-py/groq_pilot_6144.py",
     "benchmarks/freeai-coding-py/run_groq_pilot_6144.ps1",
@@ -216,8 +217,15 @@ def _focused_requests_remaining(state: dict[str, Any] | None) -> int:
     if state is None:
         return 2
     task_id = "validate_config"
+    first_task = state["models"][FOCUSED_MODEL_IDS[0]]["attempts"][0]["tasks"][
+        task_id
+    ]
+    if first_task["requests"] and not isinstance(first_task.get("code"), str):
+        # The 20B-first probe is single-shot. An invalid or ambiguous first
+        # response ends the diagnostic without spending the 120B slot.
+        return 0
     remaining = 0
-    for model_id in engine.MODEL_IDS:
+    for model_id in FOCUSED_MODEL_IDS:
         task_state = state["models"][model_id]["attempts"][0]["tasks"][task_id]
         if not isinstance(task_state.get("code"), str) and not task_state["requests"]:
             remaining += 1
@@ -804,7 +812,7 @@ def run_focused_check(
                 engine._checkpoint(state_path, output, state)
 
             save()
-            for model_id in engine.MODEL_IDS:
+            for model_id in FOCUSED_MODEL_IDS:
                 if calls_this_check >= 2:
                     break
                 attempt_state = state["models"][model_id]["attempts"][0]
@@ -820,6 +828,11 @@ def run_focused_check(
                     # A focused-check request is single-shot, including after
                     # a known failure. Full-protocol retries remain separately
                     # bounded by MAX_REQUESTS_PER_TASK.
+                    if (
+                        model_id == FOCUSED_MODEL_IDS[0]
+                        and not isinstance(task_state.get("code"), str)
+                    ):
+                        break
                     continue
 
                 request_record = engine._reserve_request(
@@ -914,6 +927,11 @@ def run_focused_check(
                     attempt_state["task_results"][task.id] = evaluation
                     attempt_state["grading_status"] = "focused_partial"
                     save()
+                if (
+                    model_id == FOCUSED_MODEL_IDS[0]
+                    and result.status != "success"
+                ):
+                    break
                 if result.status in {
                     "quota_exhausted",
                     "authentication_failure",
