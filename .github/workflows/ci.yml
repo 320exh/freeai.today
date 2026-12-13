@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/groq-pilot-*"]
   pull_request:
-    branches: [main]
+    branches: [main, "fix/groq-pilot-*"]
 
 # Least privilege: CI only reads the repository and installs public packages.
 # Every token in every job is scoped to contents:read unless a job opts into
